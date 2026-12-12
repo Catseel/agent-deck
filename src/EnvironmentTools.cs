@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace AgentDeck
+{
+    sealed class EnvironmentTools
+    {
+        readonly SetupState s;
+        readonly string root;
+        readonly Action<string> log;
+        readonly CancellationToken token;
+        readonly string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        readonly Dictionary<string,string> variables = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+
+        public EnvironmentTools(SetupState state, string directory, Action<string> progress, CancellationToken cancel)
+        {
+            s = state;
+            root = directory;
+            log = progress;
+            token = cancel;
+        }
+
+        string Run(string cwd, string exe, params string[] args)
+        {
+            token.ThrowIfCancellationRequested();
+            using (var p = Processes.StartWith(variables, exe, cwd, args))
+            using (token.Register(() => Processes.Kill(p)))
+            {
+                p.StandardInput.Close();
+                var output = p.StandardOutput.ReadToEndAsync();
+                var error = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(600000)) { Processes.Kill(p); throw new TimeoutException("依赖准备超时，请检查网络或本机缓存"); }
+                token.ThrowIfCancellationRequested();
+                if (p.ExitCode != 0)
+                {
+                    var reason = (error.Result + "\n" + output.Result).Split('\n')
+                        .FirstOrDefault(x => Regex.IsMatch(x, "error|错误|ERR_|失败", RegexOptions.IgnoreCase)) ?? "请检查版本、缓存和网络";
+                    reason = Regex.Replace(reason, @"https?://\S+|(?i)(token|password|secret|key)\s*[:=]\s*\S+", "[隐藏]");
+                    throw new InvalidOperationException(Path.GetFileName(exe) + " 退出码 " + p.ExitCode + " · " + Json.Clip(reason, 260));
+                }
+                return output.Result.Trim();
+            }
+        }
+
+        void Variables()
+        {
+            var path = new List<string>();
+            if (s.dotnetRoot != null)
+            {
+                path.Add(s.dotnetRoot);
+                variables["DOTNET_ROOT"] = s.dotnetRoot;
+                variables["DOTNET_ROOT_X64"] = s.dotnetRoot;
+                variables["DOTNET_NOLOGO"] = "1";
+                variables["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+                variables["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true";
+                // Windows sandboxed MSBuild workers cannot always establish their IPC channels.
+                // Keep project builds in-process. Agent-level parallelism stays independent.
+                variables["BuildInParallel"] = "false";
+                variables["RestoreBuildInParallel"] = "false";
+                variables["MSBUILDDISABLENODEREUSE"] = "1";
+                variables["MSBUILDUSESERVER"] = "0";
+                variables["UseSharedCompilation"] = "false";
+                variables["NUGET_PACKAGES"] = s.nuget;
+                if (s.offline) variables["RestoreSources"] = s.nuget;
+            }
+            if (s.bin != null)
+            {
+                path.Add(s.bin);
+                variables["npm_config_manage_package_manager_versions"] = "false";
+            }
+            path.Add(Environment.GetEnvironmentVariable("PATH"));
+            variables["PATH"] = String.Join(";", path);
+        }
+
+        bool HasSdk(string dir)
+        {
+            return !String.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "dotnet.exe"))
+                && Directory.Exists(Path.Combine(dir, "sdk"))
+                && Directory.EnumerateDirectories(Path.Combine(dir, "sdk"), "10.*").Any(x => File.Exists(Path.Combine(x, "MSBuild.dll")));
+        }
+
+        void Sdk()
+        {
+            var target = Path.Combine(local, "AgentDeckTools", "dotnet-10");
+            var choices = new List<string> { target, Environment.GetEnvironmentVariable("DOTNET_ROOT"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet") };
+            try { choices.Add(Path.GetDirectoryName(Processes.Find("dotnet.exe"))); }
+            catch (FileNotFoundException) {}
+            s.dotnetRoot = choices.FirstOrDefault(HasSdk);
+            if (s.dotnetRoot != null) return;
+            log("正在获取微软 .NET 10 SDK，并校验 SHA-512");
+            var stage = target + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            Directory.CreateDirectory(stage);
+            string zip = stage + ".zip";
+            using (var web = new WebClient())
+            using (token.Register(web.CancelAsync))
+            {
+                web.Encoding = Encoding.UTF8;
+                var index = Json.Read<Map>(web.DownloadStringTaskAsync(
+                    "https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json").GetAwaiter().GetResult());
+                var latest = index.Str("latest-sdk");
+                Json.Require(Regex.IsMatch(latest, @"^10\.0\.\d+$"), "无法确定稳定版 .NET 10 SDK");
+                var sdk = ((System.Collections.IEnumerable)index["releases"]).Cast<Map>().Select(x => x.Child("sdk")).First(x => x.Str("version") == latest);
+                var entry = ((System.Collections.IEnumerable)sdk["files"]).Cast<Map>().Single(x => x.Str("rid") == "win-x64" && x.Str("url").EndsWith(".zip"));
+                var uri = new Uri(entry.Str("url"));
+                Json.Require(uri.Scheme == "https" && (uri.Host == "builds.dotnet.microsoft.com" ||
+                    uri.Host == "dotnetcli.blob.core.windows.net"), "SDK 来源无效");
+                token.ThrowIfCancellationRequested();
+                web.DownloadFileTaskAsync(uri, zip).GetAwaiter().GetResult();
+                using (var sha = SHA512.Create())
+                using (var stream = File.OpenRead(zip))
+                    Json.Require(String.Equals(entry.Str("hash"), BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""),
+                        StringComparison.OrdinalIgnoreCase), ".NET SDK 下载校验失败");
+                token.ThrowIfCancellationRequested();
+                ZipFile.ExtractToDirectory(zip, stage);
+                Json.Require(HasSdk(stage), "SDK 文件不完整");
+                if (!HasSdk(target)) Directory.Move(stage, target);
+                File.Delete(zip);
+            }
+            s.dotnetRoot = target;
+        }
+
+        void Restore(string source)
+        {
+            log("检查 .NET 10 SDK 与 NuGet 缓存");
+            Sdk();
+            s.nuget = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+            if (String.IsNullOrEmpty(s.nuget)) s.nuget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+            s.nuget = Path.GetFullPath(s.nuget);
+            Variables();
+            variables["DOTNET_CLI_HOME"] = Path.Combine(root, "cli");
+            var exe = Path.Combine(s.dotnetRoot, "dotnet.exe");
+            var version = Run(source, exe, "--version").Split('\n').Last().Trim();
+            Json.Require(version.StartsWith("10."), "未选中 .NET 10 SDK，请检查 global.json");
+            s.sdk = version;
+            bool offline = Directory.Exists(s.nuget);
+            foreach (var project in s.projects)
+            {
+                log("还原 " + Path.GetFileName(project) + " · .NET " + version);
+                var args = new List<string> { "restore", Path.GetFullPath(Path.Combine(source, project)), "--disable-build-servers", "--verbosity", "quiet" };
+                if (offline)
+                {
+                    try { Run(source, exe, args.Concat(new[] { "--source", s.nuget }).ToArray()); continue; }
+                    catch (InvalidOperationException) { log("NuGet 缓存不全，尝试按仓库配置补齐"); offline = false; }
+                }
+                Run(source, exe, args.ToArray());
+            }
+            s.offline = offline;
+            // Capture only restore receipts, never a machine-specific obj tree or build outputs.
+            var packages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var project in s.projects)
+            {
+                string assets = Path.Combine(source, Path.GetDirectoryName(project), "obj", "project.assets.json");
+                if (!File.Exists(assets)) continue;
+                var libraries = Json.Read<Map>(File.ReadAllText(assets)).Child("libraries");
+                if (libraries == null) continue;
+                foreach (var lib in libraries.Values.OfType<Map>().Where(x => x.Str("type") == "package"))
+                {
+                    var name = lib.Str("path");
+                    if (Regex.IsMatch(name, @"\A[\w.-]+/[\w.+-]+\z") && !name.Contains("..")
+                        && File.Exists(Path.Combine(s.nuget, name, ".nupkg.metadata"))) packages.Add(name);
+                }
+            }
+            s.packages = packages.ToArray();
+        }
+
+        string Pnpm(string version)
+        {
+            string relative = @"node_modules\pnpm\bin\pnpm.cjs";
+            string tools = Path.Combine(local, "AgentDeckTools", "pnpm", version);
+            foreach (var prefix in new[] { tools, Path.Combine(local, "pnpm", ".tools", "pnpm", version),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") })
+            {
+                var path = Path.Combine(prefix, relative);
+                if (File.Exists(path) && Run(root, Processes.Find("node.exe"), path, "--version") == version) return path;
+            }
+            log("从 npm 获取项目指定的 pnpm " + version);
+            Directory.CreateDirectory(tools);
+            string node = Processes.Find("node.exe");
+            var npm = Path.Combine(Path.GetDirectoryName(node), @"node_modules\npm\bin\npm-cli.js");
+            Json.Require(File.Exists(npm), "未找到 npm，请先安装带有 npm 的 Node.js");
+            Run(root, node, npm, "install", "--prefix", tools, "--no-fund", "--no-audit", "--ignore-scripts", "--prefer-offline", "pnpm@" + version);
+            var result = Path.Combine(tools, relative);
+            Json.Require(Run(root, node, result, "--version") == version, "pnpm 版本校验失败");
+            return result;
+        }
+
+        void Frontend(string source)
+        {
+            var dir = Path.Combine(source, s.frontend);
+            var pkg = Json.Read<Map>(File.ReadAllText(Path.Combine(dir, "package.json")));
+            var match = Regex.Match(pkg.Str("packageManager"), @"\Apnpm@(\d+\.\d+\.\d+)(?:\+sha\d+\.[a-fA-F0-9]+)?\z");
+            Json.Require(match.Success, "请在 package.json 的 packageManager 固定 pnpm 版本");
+            s.pnpm = match.Groups[1].Value;
+            string node = Processes.Find("node.exe");
+            s.node = Run(root, node, "--version");
+            var minimum = Regex.Match(pkg.Child("engines").Str("node"), @"^\s*>=\s*(\d+\.\d+\.\d+)");
+            if (minimum.Success) Json.Require(new Version(s.node.TrimStart('v')) >= new Version(minimum.Groups[1].Value),
+                "Node.js 版本过低，请安装 " + minimum.Groups[1].Value + " 或更高版本");
+            var slot = Path.Combine(root, "p-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            s.bin = Path.Combine(slot, "bin");
+            Directory.CreateDirectory(s.bin);
+            Variables();
+            var cli = Pnpm(s.pnpm);
+            // The launcher contains no interpolated paths or repository input.
+            File.WriteAllText(Path.Combine(s.bin, "pnpm.cmd"), "@echo off\r\nnode \"%AGENTDECK_PNPM%\" %*\r\n", Encoding.ASCII);
+            s.cli = cli;
+            log("复用本机缓存 · Node " + s.node + " · pnpm " + s.pnpm);
+            var dep = Path.Combine(slot, "deps");
+            Directory.CreateDirectory(dep);
+            foreach (var name in new[] { "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml" })
+            {
+                var original = Path.Combine(dir, name);
+                if (File.Exists(original)) File.Copy(original, Path.Combine(dep, name));
+            }
+            var args = InstallArgs(cli);
+            try { Run(dep, node, args.Concat(new[] { "--offline" }).ToArray()); }
+            catch (InvalidOperationException)
+            {
+                log("锁定依赖在本地不完整，正在下载缺失的包");
+                Run(dep, node, args.Concat(new[] { "--prefer-offline" }).ToArray());
+            }
+            s.modules = Path.Combine(dep, "node_modules");
+            Json.Require(Directory.Exists(s.modules), "pnpm 未生成 node_modules");
+            var tools = new List<string>();
+            foreach (string tool in new[] { "vitest", "vue-tsc", "vite" })
+                if (pkg.Child("devDependencies").Get(tool) != null || pkg.Child("dependencies").Get(tool) != null)
+                {
+                    Json.Require(File.Exists(Path.Combine(s.modules, ".bin", tool + ".cmd")), "缺少 " + tool);
+                    tools.Add(tool);
+                }
+            s.commands = tools.ToArray();
+            VerifyTools(dep, node);
+            log("已准备前端依赖 " + String.Join("、", s.commands));
+        }
+
+        string[] InstallArgs(string cli)
+        {
+            return new[] { cli, "install", "--ignore-scripts", "--ignore-pnpmfile", "--frozen-lockfile",
+                "--reporter=append-only", "--package-import-method=copy", "--store-dir", Path.Combine(local, "pnpm", "store") };
+        }
+
+        void VerifyTools(string path, string node)
+        {
+            foreach (string command in s.commands)
+            {
+                var entry = command == "vitest" ? "vitest.mjs" : "bin/" + command + ".js";
+                Run(path, node, Path.Combine(path, "node_modules", command, entry), "--version");
+            }
+        }
+
+        // Never share a writable node_modules or directory links between worktrees.
+        // In particular git worktree remove can descend into Windows junctions.
+        public Dictionary<string,string> Attach(string path, bool check, bool preparing = false)
+        {
+            Variables();
+            if (s.sdk != null)
+            {
+                Json.Require(HasSdk(s.dotnetRoot) && Directory.Exists(s.nuget), "SDK 或 NuGet 缓存缺失，请重新初始化");
+                if (check) Json.Require(s.packages.All(x => File.Exists(Path.Combine(s.nuget, x, ".nupkg.metadata"))),
+                    "NuGet 缓存不完整，请修复依赖");
+                if (check) Json.Require(Run(path, Path.Combine(s.dotnetRoot, "dotnet.exe"), "--version").Split('\n').Last().Trim() == s.sdk,
+                    "SDK 版本已经变化，请重新初始化");
+            }
+            if (s.frontend != null)
+            {
+                variables["AGENTDECK_PNPM"] = s.cli;
+                string node = Processes.Find("node.exe");
+                Json.Require(File.Exists(s.cli) && File.Exists(Path.Combine(s.bin, "pnpm.cmd")) && Directory.Exists(s.modules)
+                    && s.commands.All(x => File.Exists(Path.Combine(s.modules, ".bin", x + ".cmd"))),
+                    "pnpm 或前端依赖缺失，请重新初始化");
+                if (check) Json.Require(Run(root, node, "--version") == s.node && Run(root, node, s.cli, "--version") == s.pnpm,
+                    "Node 或 pnpm 版本已变化，请重新初始化");
+                if (preparing) return variables;
+                Json.Require(s.frontend == "." || s.frontend == "frontend", "前端位置无效");
+                var target = Path.GetFullPath(Path.Combine(path, s.frontend, "node_modules"));
+                Json.Require((File.GetAttributes(Path.GetDirectoryName(target)) & FileAttributes.ReparsePoint) == 0,
+                    "无法在链接目录中挂载项目环境");
+                Json.Require(!Directory.Exists(target) && !File.Exists(target), "依赖目标已存在，未覆盖现有文件");
+                var front = Path.GetDirectoryName(target);
+                Run(front, node, InstallArgs(s.cli).Concat(new[] { "--offline" }).ToArray());
+                Json.Require(s.commands.All(x => File.Exists(Path.Combine(target, ".bin", x + ".cmd"))), "离线依赖不完整，请重新初始化");
+                Json.Require(Processes.Git(path, token, "status", "--porcelain", "--untracked-files=normal", "--", target).Length == 0,
+                    "请先在仓库 .gitignore 排除 node_modules，避免把依赖提交到任务补丁");
+            }
+            return variables;
+        }
+
+        public void Prepare(string source)
+        {
+            if (s.frontend != null) Frontend(source);
+            if (s.projects.Length != 0) Restore(source);
+            log("验证隔离工作区、工具版本与依赖");
+            Attach(source, true, true);
+        }
+    }
+}

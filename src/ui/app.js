@@ -1,0 +1,375 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const dialog = $('dialog')
+const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]))
+const count = n => Number(n).toLocaleString('en-US')
+const key = location.hash.slice(1) || sessionStorage.deck
+sessionStorage.deck = key
+history.replaceState(null, '', '/')
+let state, selected = null, view = 'dashboard', timer, flashTimer, offline = false
+const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化'}
+const stages = {prepare:'准备仓库', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
+const statuses = {running:'执行中', done:'已完成', failed:'失败', blocked:'未通过', stopped:'已停止', queued:'等待中', idle:'待命', off:'已停用'}
+const pages = {dashboard:'协作总览', team:'Agent 管理', models:'模型中心', history:'任务记录', settings:'配置与迁移'}
+const paths = {
+  models:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5',
+  logo:'M12 3 2 8l10 5 10-5z M2 12l10 5 10-5 M2 16l10 5 10-5',
+  dashboard:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  team:'M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M13.5 7.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 3 0 7M18 15q4 1 4 6',
+  history:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2',
+  settings:'M3 6h4m4 0h10M3 18h4m4 0h10M3 12h10m4 0h4M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z',
+  manager:'M12 3l4 6 6-3-3 11H5L2 6l6 3zM6 21h12',
+  developer:'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+  web:'M3 4h18v16H3zM3 9h18M8 9v11',
+  api:'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',
+  qa:'M8 3h8M10 3v6L4 19q-1 2 2 2h12q3 0 2-2L14 9V3M8 14h8',
+  reviewer:'M12 2l8 4v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6',
+  environment:'M3 4h18v16H3zM7 9l3 3-3 3M13 15h4',
+  plus:'M5 12h14M12 5v14', close:'M6 6l12 12M18 6 6 18', stop:'M5 5h14v14H5z',
+  pulse:'M2 12h5l3-9 4 18 3-9h5', down:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',
+  up:'M12 16V3M7 8l5-5 5 5M4 16v5h16v-5', check:'M5 12l4 5L19 6',
+  arrow:'M9 6l6 6-6 6', refresh:'M20 9a9 9 0 1 0 0 7M20 3v6h-6',
+  token:'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 8l3 4-3 4-3-4z',
+  git:'M6 2v14M6 16a3 3 0 1 0 .01 0M18 8a3 3 0 1 0-.01 0M18 8q0 7-11 8',
+  edit:'M16 4l4 4-12 12H4v-4zM13 7l4 4', copy:'M9 9h12v12H9zM15 5V3H3v12h2',
+  folder:'M3 6q0-2 2-2h5l3 3h8v13H3z', bell:'M5 18h14l-2-5V9a5 5 0 0 0-10 0v4zM11 21h2',
+  flow:'M3 9h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 12h3M15 6h-3v12h3',
+  time:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2',
+  monitor:'M2 4h20v13H2zM8 21h8M12 17v4'
+}
+function icon(name, size = 18) {
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[name]}"/></svg>`
+}
+const badge = s => `<span class="badge ${s}"><i></i>${statuses[s]}</span>`
+const avatar = a => `<span class="avatar ${a.role} ${a.id === 'qa' ? 'test' : a.id === 'api' ? 'service' : ''}">${icon(['api','qa','web'].includes(a.id) ? a.id : a.role, 20)}</span>`
+const button = (action, text, symbol, cls = '', disabled = false) => `<button type="button" class="${cls}" data-do="${action}" ${disabled?'disabled':''}>${symbol?icon(symbol,16):''}${text}</button>`
+function info(message) {
+  if (dialog.open) {
+    let note=dialog.querySelector('[role=alert]')
+    if (!note) {
+      note=document.createElement('p')
+      note.setAttribute('role','alert')
+      note.className='alert'
+      dialog.querySelector('footer').before(note)
+    }
+    note.textContent=message
+    return
+  }
+  clearTimeout(flashTimer)
+  $('toast').textContent = message
+  $('toast').hidden = false
+  flashTimer = setTimeout(() => $('toast').hidden = true, 3800)
+}
+async function api(path, data = {}) {
+  const res = await fetch('/' + path, {method:'POST', headers:{'X-Deck':key, 'Content-Type':'application/json'}, body:JSON.stringify(data)})
+  if (res.status === 403) throw Error('会话已失效，请从托盘重新打开')
+  const value = await res.json()
+  if (!res.ok) throw Error(value.error)
+  return value
+}
+function usage(steps) {
+  const total = steps.reduce((n,s) => n+s.tokens, 0)
+  const missing = steps.some(s => !s.metered && !['queued','running'].includes(s.status))
+  return {total, text:missing && !total?'未上报':count(total) + (missing?' + ?':'')}
+}
+function elapsed(run) {
+  const seconds = Math.floor(((run.ended ? Date.parse(run.ended) : Date.now()) - Date.parse(run.started))/1000)
+  return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60].map(x => String(x).padStart(2,'0')).join(':')
+}
+function recent(a) {
+  return state.current?.steps.filter(s => s.id === a.id) || []
+}
+function status(a) {
+  if (!a.enabled) return 'off'
+  return state.busy ? (recent(a).at(-1)?.status || 'idle') : 'idle'
+}
+function sidebar() {
+  const {team, env} = state
+  return `<div class="brand"><span>${icon('logo',25)}</span>Agent Deck</div>
+    <nav>${Object.entries(pages).map(([id,title])=>button('nav:'+id,title,id,view===id?'chosen':'')).join('')}</nav>
+    <div class="roster"><div class="label">我的团队 <small>${team.agents.length}</small>${button('new','＋',null,'quiet',state.busy)}</div>
+    <div class="people">${team.agents.map(a=>`<button data-do="agent:${a.id}">${avatar(a)}<span class="truncate">${esc(a.name)}</span><i class="dot ${status(a)}"></i></button>`).join('')}</div></div>
+    <button class="connection" data-do="nav:settings">${icon('monitor',20)}<span>本地工作区<small><i class="dot ${env.ready?'done':'queued'}"></i>${env.checking?'检查环境中':env.ready?'Codex 已连接':'需要配置'}</small></span>${icon('arrow',15)}</button>`
+}
+function memberCard(a) {
+  const steps = recent(a), step = steps.at(-1)
+  return `<button data-do="agent:${a.id}" class="node ${status(a)}">
+    <div class="row">${avatar(a)}<div class="grow"><strong class="truncate">${esc(a.name)}</strong><small class="truncate">${esc((state.busy && step?.model) || serviceLabel(a))}</small></div></div>
+    <div class="row meta">${badge(status(a))}<span>${usage(steps).text} tokens</span></div></button>`
+}
+function graph() {
+  const enabled = state.team.agents.filter(a=>a.enabled)
+  return `<section class="panel"><div class="panelhead"><h2>${icon('flow')}协作流程</h2>${button('nav:team','管理成员','settings','quiet')}</div>
+    <div class="graph">${['environment','manager','developer','reviewer'].map((role,i)=>{
+      const members = enabled.filter(a=>a.role===role)
+      return `<div class="column"><div class="colname"><span>0${i+1}</span>${['环境检查','任务分配','并行开发','独立审核'][i]}</div>
+        <div class="nodes">${members.map(a=>`<div class="link">${memberCard(a)}</div>`).join('')}</div></div>`
+    }).join('')}</div>
+    <div class="note">${icon('git',16)}开发成员各用独立工作树，集成后由审核员检查，总管复核。</div></section>`
+}
+function metrics(run) {
+  const steps = run?.steps || [], total = usage(steps)
+  const members = state.team.agents.filter(a=>a.enabled).length
+  const items = [
+    ['team','可用成员',members,'人'],
+    ['pulse','正在执行',steps.filter(s=>s.status==='running').length,'个 Agent'],
+    ['token','本次用量',total.text,'Tokens'],
+    ['time','运行时长',run ? elapsed(run) : '00:00:00','']
+  ]
+  return `<div class="metrics">${items.map(([symbol,label,value,unit])=>`<div><small>${icon(symbol,16)}${label}</small><b>${value}</b> <em>${unit}</em></div>`).join('')}</div>`
+}
+function activity(run) {
+  const events = run?.log || [
+    {actor:'本地环境', text:state.env.checking?'正在检查 Git 和 Codex':state.env.ready?'Git 与 Codex 连接正常':state.env.error},
+    {actor:'协作台', text:'已载入团队配置，等待新任务'}
+  ]
+  const steps = run?.steps || []
+  const ids = [...new Set(steps.map(s=>s.id))]
+  const rows = steps.length ? ids.map(id=>steps.find(s=>s.id===id)) : state.team.agents.filter(a=>a.enabled)
+  return `<div class="split"><section class="panel"><div class="panelhead"><h2>${icon('pulse')}运行动态</h2><small>最近 ${events.length} 条</small></div>
+    <div class="feed">${events.map(e=>`<div><time>${e.time||'就绪'}</time><span><b>${esc(e.actor)}</b>${esc(e.text)}</span></div>`).join('')}</div></section>
+    <section class="panel"><div class="panelhead"><h2>${icon('token')}Token 用量</h2><small>本次任务</small></div>
+    <div class="usage">${rows.map(a=>{
+      const u = usage(steps.filter(s=>s.id===a.id))
+      return `<div class="row">${avatar(a)}<span class="truncate">${esc(a.name)}</span><progress max="${a.budget || Math.max(1,run?.Tokens||0)}" value="${u.total}"></progress><span>${u.text}${a.budget?' / '+count(a.budget):''}</span></div>`
+    }).join('')}</div></section></div>`
+}
+
+function report(r) {
+  return `<section class="panel report">
+    <div class="panelhead">${badge(r.status)}<strong>${stages[r.stage]}</strong><small>${new Date(r.started).toLocaleString()} · ${elapsed(r)} · ${usage(r.steps).text} tokens</small></div>
+    <p class="task">${esc(r.task)}</p>
+    <div class="phases">${Object.entries(stages).map(([k,name],i)=>{
+      const index=Object.keys(stages).indexOf(r.stage)
+      return `<span class="${i<index || r.status==='done'?'complete':i===index?'active':''}">${name}</span>`
+    }).join('')}</div>
+    <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision.slice(0,8))}</small>`:''}
+    ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
+    ${r.steps.map((s,i)=>`<details id="step-${i}"><summary>${esc(s.name)} · ${stages[s.phase]}　${badge(s.status)} <small>${esc(s.detail)}</small></summary>
+      <small>${esc(s.path)}</small><small>${source(s.provider).name} · ${esc(s.model)} · ${s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${count(s.tokens)}`:'暂未上报用量'}</small>
+      <pre>${esc(s.result || s.detail)}</pre></details>`).join('')}
+  </section>`
+}
+function teamPage() {
+  return `<div class="cards">${state.team.agents.map(a=>`<section class="panel person">
+    <div class="row">${avatar(a)}<div class="grow"><h2 class="truncate">${esc(a.name)}</h2><small>${roles[a.role]}</small></div>${badge(status(a))}</div>
+    <p>${esc(a.rules)}</p><div class="tags"><span class="truncate">${source(a.provider).name} · ${esc(serviceLabel(a))}</span><span>${a.budget?count(a.budget)+' tokens':'不限用量'}</span></div>
+    <footer>${button('agent:'+a.id,'编辑规则','edit','quiet')}${a.role==='developer'?button('clone:'+a.id,'复制','copy','quiet',state.busy):''}</footer></section>`).join('')}</div>`
+}
+function historyPage() {
+  if (selected) return button('back','返回任务记录',null,'back') + report(selected) + activity(selected)
+  return `<section class="panel">${state.history.length ? state.history.map(r=>`<button class="record" data-do="record:${r.id}">
+    ${badge(r.status)}<span class="grow"><strong class="truncate">${esc(r.task)}</strong><small class="truncate">${esc(r.repo)}</small></span>
+    <small>${new Date(r.started).toLocaleString()} · ${count(r.Tokens)} tokens</small>${icon('arrow',16)}</button>`).join('') :
+    `<div class="empty">${icon('history',34)}<h2>尚无任务记录</h2><p>任务结束后，可在这里查看分工、用量与审核意见。</p>${button('task','新建任务','plus','primary',state.busy)}</div>`}</section>`
+}
+function settings() {
+  const {env,team,busy}=state
+  return `${projectPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
+    <p>${esc(env.git||'正在检查 Git')}　·　${env.ready?'Codex 已连接　·　'+env.models.length+' 个可选模型　·　只读与工作区可写沙箱可用':env.checking?'正在检查 Codex':esc(env.error)}</p>
+    <small>安装 Git for Windows 和 Codex CLI，运行 codex login 完成登录。仅对可信仓库启动任务。</small>
+    <small>数据目录　${esc(state.home)}</small></section>
+    <section class="panel box"><h2>${icon('settings')}流量与执行限制</h2>
+    <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel','开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
+    <small>每个成员的 Token 预算在「Agent 管理」里单独设置。间隔限制针对本机发起的轮次，不限制模型内部请求。</small>
+    <button class="primary">保存限制</button></fieldset></form></section>
+    <section class="panel box"><h2>${icon('copy')}换机迁移</h2><p>将 EXE 和导出的团队配置复制到新电脑，登录后在此导入。</p>
+    <small>导出包含成员、服务商选择、指定模型、规则和限制。API 密钥、服务地址、服务商默认模型、项目目录和记录留在本机。请勿将密钥写入规则。</small>
+    <div class="row actions">${button('export','导出配置','down')}${button('import','导入配置','up','',busy)}<input type="file" accept=".json" id="file" hidden></div></section>`
+}
+function render() {
+  const {env, current, busy, warning} = state
+  if($('launch-ready')) $('launch-ready').textContent=env.ready?'':env.error||'正在检查本机环境…'
+  if($('launch-button') && $('repo-result')?.className==='ready' && !dialog.querySelector('.alert')) {
+    $('launch-button').disabled=!env.ready || busy
+  }
+  const opened = [...document.querySelectorAll('details[open]')].map(el=>el.id)
+  const scroll = document.querySelector('.feed')?.scrollTop
+  const sideScroll = document.querySelector('.people')?.scrollTop
+  const btn = view==='team' ? button('new','新建子 Agent','plus','primary',busy) :
+    busy ? button('stop',state.setup.status==='running'?'停止初始化':'停止任务','stop','danger') : button('task','新建任务','plus','primary')
+  const focused=document.activeElement?.dataset?.do
+  $('sidebar').innerHTML=sidebar()
+  $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
+    dashboard:'查看团队分工、实时进度和用量',team:'编辑每位成员的模型、规则和预算',
+    models:'管理服务连接、API 密钥和默认模型',history:'最近 30 次任务的结果与工作区',settings:'管理本机连接、并发限制和团队配置'
+  }[view]}</small></div><div class="row actions">
+    ${view==='dashboard'?`<span class="live"><i class="dot ${offline?'failed':'done'}"></i>${offline?'连接断开':'实时同步'}</span>`:''}${btn}</div></header>
+    ${warning?`<p class="alert">${esc(warning)}</p>`:''}
+    ${!env.checking && !env.ready && view!=='settings'?`<div class="alert">${esc(env.error)}${button('nav:settings','检查环境','arrow','quiet')}</div>`:''}
+    ${view==='dashboard'?setupPanel(true)+metrics(current)+(current?report(current):'')+graph()+activity(current):
+      view==='team'?teamPage():view==='models'?modelCenter():view==='history'?historyPage():settings()}`
+  if (focused && !dialog.open) document.querySelector('[data-do="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true})
+  opened.forEach(id=>{if($(id)) $(id).open=true})
+  if (scroll && document.querySelector('.feed')) document.querySelector('.feed').scrollTop=scroll
+  if (sideScroll && document.querySelector('.people')) document.querySelector('.people').scrollTop=sideScroll
+}
+function modal(title,content,footer,form) {
+  $('toast').hidden=true
+  dialog.onclose=()=>{if(!dialog.open) dialog.replaceChildren()}
+  dialog.innerHTML=`<form id="${form}"><div class="row"><h2>${title}</h2>${button('cancel','关闭','close','quiet')}</div>
+    ${content}<footer>${footer}</footer></form>`
+  dialog.showModal()
+}
+const submit = label => button('cancel','取消')+`<button class="primary">${label}</button>`
+function edit(agent, clone=false) {
+  const a = agent ? {...agent} : {name:'', role:'developer', rules:'', enabled:true, budget:0, model:''}
+  if (!agent || clone) {
+    a.id = 'dev-' + crypto.randomUUID().slice(0,8)
+    if (clone) a.name = a.name.slice(0,35) + ' 副本'
+  }
+  const dev = a.role==='developer'
+  const remove = dev && agent && !clone ? button('remove:'+a.id,'删除成员',null,'remove',state.busy) : ''
+  modal(!agent || clone?'新建子 Agent':'编辑成员', `<fieldset ${state.busy?'disabled':''}>
+    <div class="fields"><label>成员名称<input required maxlength="40" name="name" placeholder="例如 · 接口测试" value="${esc(a.name)}"></label>
+    <label>角色<input disabled value="${roles[a.role]} · ${dev?'工作区可写':'只读'}"></label></div>
+    ${memberModel(a)}
+    <label>每次任务 Token 预算<input type="number" required name="budget" min="0" max="100000000" value="${a.budget}"></label>
+    <small>0 表示不限。用量按回报累计，达到预算时停止任务，最后一批可能超额。</small>
+    <label>独立规则<textarea required name="rules" maxlength="6000" rows="5" placeholder="描述职责、文件范围和验收要求…">${esc(a.rules)}</textarea></label>
+    ${dev?`<label class="inline"><input type="checkbox" name="enabled" ${a.enabled?'checked':''}>启用此成员</label>`:''}
+    </fieldset>${state.busy?'<small>任务执行期间只读</small>':''}`, remove+(state.busy?'':submit('保存成员')), 'member')
+  $('member').elements.provider.onchange=e=>{
+    const p=source(e.target.value)
+    const model=$('member').elements.model
+    model.placeholder=p.model
+    model.value=''
+    $('models').innerHTML=optionsFor(p)
+    $('member-model-hint').textContent=modelHint(p)
+  }
+  $('member').onsubmit = async e=>{
+    e.preventDefault()
+    const data = new FormData(e.target)
+    const updated = {...a,name:data.get('name').trim(),rules:data.get('rules').trim(),provider:data.get('provider'),model:data.get('model').trim(),
+      budget:Number(data.get('budget')),enabled:!dev||data.has('enabled')}
+    if(a.role==='initializer') return save({...state.team,initializer:updated})
+    const agents = [...state.team.agents]
+    if (!agent || clone) agents.push(updated)
+    else agents[agents.findIndex(m=>m.id===a.id)]=updated
+    await save({...state.team,agents})
+  }
+}
+async function save(team) {
+  await api('config',team)
+  dialog.close()
+  await sync(true)
+  info('配置已保存')
+}
+document.addEventListener('click', async e=>{
+  const action=e.target.closest('[data-do]')?.dataset.do
+  if(!action) return
+  const [cmd,id]=action.split(':')
+  const a=state.team.agents.find(x=>x.id===id)
+  switch(cmd) {
+    case 'nav':
+      dialog.close()
+      selected=null
+      view=id
+      render()
+      window.scrollTo(0,0)
+      break
+    case 'new': edit(); break
+    case 'provider': providerEditor(id); break
+    case 'test': await connectionTest(id); break
+    case 'forget':
+      if(confirm('清除 '+source(id).name+' 的密钥并重置本机连接？使用它的成员需重新配置。')){
+        await api('forget-provider',{id})
+        dialog.close()
+        await sync(true)
+        info('连接配置已清除')
+      }
+      break
+    case 'browse': {
+      const input=$('project-form').elements.repo
+      const {repo}=await api('browse')
+      if(repo) input.value=repo
+      break
+    }
+    case 'verify': await api('verify'); info('目录、Git 和 origin 已验证'); break
+    case 'project': projectEditor(); break
+    case 'setup-agent': edit(state.team.initializer); break
+    case 'setup': confirmSetup(); break
+    case 'repair': confirmSetup(true); break
+    case 'switch': {
+      const draft=$('launch').elements.task.value
+      dialog.close()
+      projectEditor(true,draft)
+      break
+    }
+    case 'agent': edit(a); break
+    case 'clone': edit(a,true); break
+    case 'remove':
+      if(confirm('确定删除「'+a.name+'」？')) await save({...state.team,agents:state.team.agents.filter(m=>m.id!==id)})
+      break
+    case 'cancel': dialog.close(); break
+    case 'task': newTask(); break
+    case 'stop':
+      if(confirm(state.setup.status==='running'?'停止本次初始化？已下载的工具会保留。':'停止当前任务？已有工作区将保留。')) {await api('stop'); await sync(true)}
+      break
+    case 'path': {
+      const r=selected||state.current
+      await navigator.clipboard.writeText(r.path||r.repo)
+      info('工作区路径已复制')
+      break
+    }
+    case 'record': selected=await api('history',{id}); render(); break
+    case 'back': selected=null; render(); break
+    case 'probe': await api('check'); await sync(true); break
+    case 'export': {
+      const link=document.createElement('a')
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(state.team,null,2)],{type:'application/json'}))
+      link.download='agent-deck.json'
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+      break
+    }
+    case 'import': $('file').click(); break
+  }
+})
+document.addEventListener('change', async e=>{
+  if(e.target.id!=='file') return
+  const file=e.target.files[0]
+  if(!file) return
+  e.target.value=''
+  if(file.size>1048576) throw Error('配置文件超过 1 MB')
+  const config=JSON.parse(await file.text())
+  if(config?.version!==1 || !Array.isArray(config.agents)) throw Error('请选择 Agent Deck 导出的配置文件')
+  if(confirm('将替换当前配置，共 '+config.agents.length+' 名成员。请只导入可信规则。')) await save(config)
+})
+document.addEventListener('submit',async e=>{
+  e.preventDefault()
+  const data=Object.fromEntries(new FormData(e.target))
+  if(e.target.id==='limits') {
+    await save({...state.team, ...Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v)]))})
+  } else if(e.target.id==='launch') {
+    await api('start',data)
+    savedDraft=''
+    dialog.close()
+    view='dashboard'
+    await sync(true)
+  }
+})
+window.addEventListener('unhandledrejection',e=>info(e.reason.message))
+let sequence=0
+async function sync(force=false) {
+  const serial=++sequence
+  clearTimeout(timer)
+  try {
+    const fresh=await api('state')
+    if(serial!==sequence) return
+    const changed=JSON.stringify(fresh)!==JSON.stringify(state)
+    const ticking=state?.busy && view==='dashboard'
+    const restored=offline
+    offline=false
+    state=fresh
+    if(force || changed || ticking || restored) render()
+  } catch (e) {
+    offline=true
+    if(state) render()
+    else $('main').textContent=e.message
+    info('连接中断，请从系统托盘打开协作台')
+  } finally {
+    if(serial===sequence) timer=setTimeout(sync, state?.busy||state?.env.checking ? 900:3500)
+  }
+}
+sync()

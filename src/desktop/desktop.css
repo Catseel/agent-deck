@@ -1,0 +1,29 @@
+/* Desktop-only details. The browser build keeps its own stylesheet unchanged. */
+body { background: #f6f7fb }
+.brand { margin-inline: 3px; gap: 6px; font-size: 18px; white-space: nowrap }
+.brand span { flex-shrink: 0 }
+.brand::after {
+  content: "桌面版";
+  color: #6556c9;
+  background: #f0eeff;
+  font-weight: 500;
+  font-size: 10px;
+  letter-spacing: 0;
+  padding: 3px 4px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+nav, button, .brand, .label, .badge, .colname { user-select: none }
+@media (min-width: 761px) and (max-width: 1190px) { .brand::after { display: none } }
+@media (max-height: 820px) and (min-width: 1001px) {
+  main { padding-top: 21px }
+  header { margin-bottom: 18px }
+  .metrics { padding-block: 15px; margin-bottom: 16px }
+  .graph { padding-block: 14px }
+  .node { padding-block: 10px 8px }
+  .node .meta { margin-top: 7px }
+  .colname { margin-bottom: 10px }
+  .brand { margin-bottom: 18px }
+  .roster { margin-top: 16px; padding-top: 10px }
+}
+@media (min-width: 1850px) { main { max-width: none } }
