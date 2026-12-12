@@ -14,12 +14,12 @@ namespace AgentDeck
         {
             bool headless = args.Length == 2 && args[0] == "--headless";
             var home = headless ? Path.GetFullPath(args[1]) :
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDeck");
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDeckStudioWeb");
             try
             {
                 bool created;
                 using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset,
-                    headless ? null : @"Local\AgentDeck.Show", out created))
+                    headless ? null : @"Local\AgentDeck.StudioWeb.Show", out created))
                 {
                     if (!created) { signal.Set(); return; }
                     var initialProject = args.Length == 2 && args[0] == "--project" ? args[1] : "";

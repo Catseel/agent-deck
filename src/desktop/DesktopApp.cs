@@ -17,12 +17,12 @@ namespace AgentDeck
             try
             {
                 bool first;
-                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\AgentDeck.Desktop.Show", out first))
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\AgentDeck.Studio.Show", out first))
                 {
                     if (!first) { show.Set(); return; }
                     string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    string home = Path.Combine(local, "AgentDeckDesktop");
-                    SeedSettings(Path.Combine(local, "AgentDeck"), home);
+                    string home = Path.Combine(local, "AgentDeckStudio");
+                    Directory.CreateDirectory(home);
                     var loader = PrepareRuntime(home);
                     string project = args.Length == 2 && args[0] == "--project" ? args[1] : "";
                     Run(home, loader, project, show);
@@ -32,21 +32,6 @@ namespace AgentDeck
             {
                 MessageBox.Show("桌面版启动失败\n" + error.GetBaseException().Message, "Agent Deck", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
-        }
-
-        // Copy only portable selections on first launch. Do not read the other profile's keys or history.
-        internal static void SeedSettings(string source, string home)
-        {
-            Directory.CreateDirectory(home);
-            var initialized = Path.Combine(home, ".initialized");
-            if (File.Exists(initialized)) return;
-            foreach (string name in new [] { "team.json", "project.json" })
-            {
-                var original = Path.Combine(source, name);
-                var target = Path.Combine(home, name);
-                if (File.Exists(original) && !File.Exists(target)) File.Copy(original, target);
-            }
-            File.WriteAllText(initialized, "1");
         }
 
         internal static byte[] Resource(string name)

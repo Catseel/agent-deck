@@ -51,7 +51,10 @@ class DesktopSmoke
     static async Task Test(string home, string project)
     {
         await Expect("document.querySelector('.graph') && typeof state==='object' && state!==null");
-        await Expect("state.env.ready && !state.env.checking");
+        await Expect("!state.env.checking");
+        await Expect("state.env.ready && state.env.sandbox && state.project==='' && state.usage.all.total.tokens===0");
+        await Expect("[...document.querySelectorAll('nav button')].map(el=>el.textContent.trim()).join('|')==='总览|Agent 管理|模型中心|任务管理|配置与迁移|Token 用量'");
+        await Expect("document.querySelectorAll('.people button').length===7 && document.querySelector('.connection').innerText.includes('Codex 已连接')");
         await Expect("document.querySelectorAll('.node').length===6 && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('桌面版')");
         await Expect("location.origin==='https://agentdeck.invalid' && !dialog.open");
         Console.WriteLine("PASS EXE assets, virtual origin, six roles, Codex handshake");
@@ -63,41 +66,47 @@ class DesktopSmoke
         foreach (var size in new[] { new Size(1140,740), new Size(820,620) })
         {
             window.ClientSize = size;
-            await Expect("window.innerWidth===" + size.Width + " && document.documentElement.scrollWidth <= document.documentElement.clientWidth");
+            await Expect("window.innerWidth===" + size.Width + " && document.documentElement.scrollWidth <= document.documentElement.clientWidth && document.querySelector('.connection').getBoundingClientRect().bottom<=innerHeight && document.querySelector('.people').offsetHeight>0");
         }
         window.ClientSize = originalSize;
         await Expect("window.innerWidth===" + originalSize.Width);
         Console.WriteLine("PASS compact and narrow window layouts");
         await Click("nav:models");
-        await Expect("document.querySelectorAll('.source').length===6");
+        await Expect("document.querySelectorAll('.source').length===7");
         await Capture("desktop-models");
+        await Click("provider:local");
+        await Expect("dialog.open && document.querySelector('#list-models') && !document.querySelector('[name=key]').required");
+        await Eval("document.querySelectorAll('[data-preset]')[1].click()");
+        await Expect("document.querySelector('[name=address]').value==='http://127.0.0.1:1234/v1'");
+        await Capture("desktop-local");
+        await Eval("document.querySelector('#default-model').value='fixture:ui';document.querySelector('#connection-form').requestSubmit()");
+        await Expect("!dialog.open && document.querySelector('[data-do=\\\"apply-team:local\\\"]')");
+        await Click("apply-team:local");
+        await Eval("document.querySelector('#apply-team-form').requestSubmit()");
+        await Expect("!dialog.open && state.team.agents.every(a=>a.provider==='local') && state.team.initializer.provider==='local'");
+        await Click("apply-team:codex");
+        await Eval("document.querySelector('#apply-team-form').requestSubmit()");
+        await Expect("!dialog.open && state.team.agents.every(a=>a.provider==='codex')");
+        Console.WriteLine("PASS local presets, keyless settings and full team routing");
         await Click("provider:claude");
         await Expect("dialog.open && document.querySelector('[name=key]').type==='password'");
         await Click("cancel");
         await Click("nav:team");
         await Click("agent:web");
-        await Eval("document.querySelector('[name=budget]').value='45678';document.querySelector('#member').requestSubmit()");
-        await Expect("!dialog.open && state.team.agents.find(a=>a.id==='web').budget===45678");
+        await Eval("document.querySelector('[name=name]').value='交互设计';document.querySelector('[name=budget]').value='45678';document.querySelector('#member').requestSubmit()");
+        await Expect("!dialog.open && document.querySelector('.people').innerText.includes('交互设计') && state.team.agents.find(a=>a.id==='web').budget===45678");
         if (!File.ReadAllText(Path.Combine(home,"team.json")).Contains("45678")) throw new Exception("Save failed");
         Console.WriteLine("PASS provider settings and persistent team POST");
         await Click("nav:settings");
         await Click("project");
-        await Expect("!!document.querySelector('#project-form [name=prepare]')");
+        await Expect("document.querySelector('#project-form').innerText.includes('检查环境')");
         await Capture("desktop-import");
         await Eval("document.querySelector('[name=repo]').value=" + serializer.Serialize(project) + ";document.querySelector('#project-form').requestSubmit()");
         await Expect("!dialog.open && state.project===" + serializer.Serialize(project));
         await Expect("document.querySelector('.setup') && state.team.initializer.role==='initializer'");
-        if (Directory.Exists(Path.Combine(home, "env")))
-        {
-            await Expect("state.setup.status==='ready' && !!document.querySelector('[data-do=repair]')");
-            await Eval("document.querySelector('.setup').scrollIntoView()");
-            await Expect("document.querySelector('#toast').hidden");
-            await Capture("desktop-setup");
-            await Click("repair");
-            await Expect("dialog.open && dialog.innerText.includes('不调用模型')");
-            await Click("cancel");
-            Console.WriteLine("PASS prepared project state and no-model repair dialog");
-        }
+        await Expect("state.scan && state.scan.items.some(x=>x.name==='Git') && state.scan.items.some(x=>x.name==='C# 编译器')");
+        await Expect("state.setup.status==='idle' && !state.busy && state.usage.all.total.tokens===0");
+        await Capture("desktop-setup");
         await Click("setup-agent");
         await Expect("dialog.open && document.querySelector('#member [name=name]').value==='项目初始化'");
         await Click("cancel");
@@ -108,12 +117,53 @@ class DesktopSmoke
         await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
         await Expect("document.querySelector('[name=repo]').type==='hidden'");
         await Capture("desktop-task");
+        await Eval("const launch=document.querySelector('#launch');launch.elements.reader.value='web';launch.elements.task.value='检查项目结构与构建条件，列出需要补齐的测试。';launch.requestSubmit(launch.querySelector('[value=draft]'))");
+        await Expect("!dialog.open && state.drafts.length===1 && view==='history'");
+        await Capture("desktop-drafts");
+        await Eval("document.querySelector('.draft-row .record').click()");
+        await Expect("document.querySelector('#launch').elements.reader.value==='web'");
         await Click("cancel");
+        await Click("nav:usage");
+        await Expect("state.usage.all.total.tokens===0 && document.querySelectorAll('.token-table').length===2");
+        await Click("scope:project");
+        await Expect("meterScope==='project'");
+        await Capture("desktop-usage");
+        Console.WriteLine("PASS auto scan, draft, reader, usage and project filter");
         await Eval("window.__denied=false;fetch('/state',{method:'POST',body:'{}'}).then(r=>window.__denied=r.status===403)");
         await Expect("window.__denied");
         await Eval("window.__blocked=false;fetch('https://example.invalid/').catch(()=>window.__blocked=true)");
         await Expect("window.__blocked");
         Console.WriteLine("PASS project, reload, task verification, unauthorized and external request rejection");
+    }
+
+    static async Task Fixture(string project)
+    {
+        // Do not submit if the test CLI or project is not the one created by desktop.ps1.
+        await Expect("typeof state==='object' && state.env.ready && state.env.models.join(',')==='fixture'");
+        await Click("project");
+        await Eval("document.querySelector('[name=repo]').value=" + serializer.Serialize(project) + ";document.querySelector('#project-form').requestSubmit()");
+        await Expect("state.scan && state.scan.git && state.scan.items.some(x=>x.name==='前端依赖'&&x.status==='warn')");
+        await Expect("state.project===" + serializer.Serialize(project) + " && state.usage.all.total.tokens===0");
+        await Capture("desktop-check-sample");
+        await Eval("document.querySelector('[name=spacing]').value=0;document.querySelector('#limits').requestSubmit()");
+        await Expect("state.team.spacing===0");
+        await Click("task");
+        await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
+        await Eval("document.querySelector('#launch textarea').value='离线验收 · 检查项目结构'; document.querySelector('#launch [value=draft]').click()");
+        await Expect("view==='history' && state.drafts.length===1");
+        await Eval("document.querySelector('.draft-row .record').click()");
+        await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
+        await Eval("document.querySelector('#launch-button').click()");
+        await Expect("state.current && !state.busy && state.current.status==='done' && !state.drafts.length && state.history.length===1");
+        await Click("nav:usage");
+        await Expect("state.usage.all.total.tokens===300 && state.usage.all.total.input===240 && state.usage.all.total.output===60 && state.usage.all.total.cached===24");
+        await Expect("document.querySelector('.token-metrics b').textContent==='300' && document.querySelector('.token-table').innerText.includes('任务总管')");
+        await Capture("desktop-usage-sample");
+        await Click("nav:history");
+        await Eval("document.querySelector('.record').click()");
+        await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===6");
+        await Capture("desktop-run-sample");
+        Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, six phases, 300 tokens, result report");
     }
 
     [STAThread]
@@ -134,17 +184,6 @@ class DesktopSmoke
         Directory.CreateDirectory(output);
         var assembly = Assembly.LoadFrom(args[0]);
         var entry = assembly.GetType("AgentDeck.DesktopApp");
-        var seed = entry.GetMethod("SeedSettings", Internal);
-        var source = Path.Combine(home, "seed");
-        Directory.CreateDirectory(source);
-        string project = Path.Combine(home,"project.json");
-        File.WriteAllText(Path.Combine(source,"project.json"), "{\"repo\":\"\"}");
-        File.WriteAllText(Path.Combine(source,"provider-glm.json"), "ignored");
-        seed.Invoke(null, new object[] { source, home });
-        if (!File.Exists(project) || File.Exists(Path.Combine(home,"provider-glm.json"))) throw new Exception("Incorrect seed");
-        File.WriteAllText(Path.Combine(source,"project.json"), "changed");
-        seed.Invoke(null,new object[] { source,home });
-        if (File.ReadAllText(project).Contains("changed")) throw new Exception("Overwrote settings");
         var loader = entry.GetMethod("PrepareRuntime", Internal).Invoke(null,new object[] { home });
         Console.WriteLine("PASS first launch, profile isolation, embedded SDK");
         int exit = 1;
@@ -155,10 +194,16 @@ class DesktopSmoke
             Console.WriteLine("Window constructed");
             view = window.Controls[0];
             window.ShowInTaskbar = false;
+            window.StartPosition = FormStartPosition.Manual;
+            window.Location = new Point(-3400, 0);
             window.ClientSize = new Size(1400, 940);
             window.Shown += async (s, e) => {
                 Console.WriteLine("Checking WebView2 startup");
-                try { await Test(home, args[3]); exit = 0; }
+                try {
+                    if (args.Length == 5 && args[4] == "fixture") await Fixture(args[3]);
+                    else await Test(home, args[3]);
+                    exit = 0;
+                }
                 catch (Exception ex) { Console.Error.WriteLine(ex); }
                 finally { window.Close(); }
             };

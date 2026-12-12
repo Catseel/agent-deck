@@ -16,6 +16,8 @@ namespace AgentDeck
         readonly CancellationToken token;
         readonly LocalPage page;
         readonly bool budgeted;
+        readonly Action<Map> report;
+        readonly ModelApi.ModelTokens totals = new ModelApi.ModelTokens();
         readonly Dictionary<string, Map> history = new Dictionary<string, Map>();
         readonly HashSet<string> tools = new HashSet<string>();
         readonly HashSet<string> custom = new HashSet<string>();
@@ -24,11 +26,12 @@ namespace AgentDeck
         public readonly string Model;
         public volatile string Failure;
 
-        public ModelRelay(Agent agent, ProviderConfig config, CancellationToken token)
+        public ModelRelay(Agent agent, ProviderConfig config, CancellationToken token, Action<Map> usage = null)
         {
             provider = Provider.Find(agent.provider);
             this.config = config;
             this.token = token;
+            report = usage;
             budgeted = agent.budget > 0;
             Model = String.IsNullOrWhiteSpace(agent.model) ? config.model : agent.model;
             page = new LocalPage(null, this);
@@ -157,6 +160,12 @@ namespace AgentDeck
                 var function = provider.Claude ? call : call.Child("function");
                 string name = function.Str("name"), id = call.Str("id");
                 Json.Require(tools.Contains(name), "模型请求了未提供的工具");
+                // Local servers may restart their numeric IDs on each response and return raw JSON arguments.
+                if (provider.Local)
+                {
+                    if (String.IsNullOrEmpty(id) || history.ContainsKey(id)) call["id"] = id = NewId("call_");
+                    if (function.Get("arguments") is Map) function["arguments"] = Json.Encode(function.Get("arguments"));
+                }
                 string args = provider.Claude ? Json.Encode(call.Get("input")) : function.Str("arguments");
                 if (name == Submit)
                 {
@@ -195,6 +204,25 @@ namespace AgentDeck
             stream.Append("event: ").Append(name).Append("\ndata: ").Append(Json.Encode(payload)).Append("\n\n");
         }
 
+        // Codex may estimate usage for compatible models. Report the provider's actual cumulative
+        // figures directly, once per request, even when a later output validation fails.
+        object Record(Map response)
+        {
+            var measured = ModelApi.Usage(response.Child("usage"), provider.Claude);
+            if (measured == null) totals.Partial = true;
+            else
+            {
+                totals.Input += measured.Input;
+                totals.Output += measured.Output;
+                totals.Total += measured.Total;
+                totals.Cached += measured.Cached;
+                totals.Partial |= measured.Partial;
+            }
+            if (totals.Total > 0 && report != null) report(totals.Totals());
+            Json.Require(measured != null || !budgeted, "服务未上报用量，无法执行 Token 预算");
+            return measured == null ? null : measured.Wire();
+        }
+
         public string Respond(string json)
         {
             lock (history)
@@ -203,8 +231,7 @@ namespace AgentDeck
                 Json.Require(Failure == null, "上游请求已失败");
                 var request = Request(Json.Read<Map>(json));
                 var response = ModelApi.Send(provider, config, request, token);
-                var usage = ModelApi.Usage(response.Child("usage"), provider.Claude);
-                Json.Require(usage != null || !budgeted, "服务未上报用量，无法执行 Token 预算");
+                var usage = Record(response);
                 var output = Output(response);
                 string id = NewId("resp_");
                 var stream = new StringBuilder();

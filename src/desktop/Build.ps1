@@ -5,7 +5,7 @@ $version = "1.0.2365.46"
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root "artifacts\desktop"
 $cache = Join-Path $root "artifacts\sdk"
-$exe = Join-Path $out 'AgentDeckDesktop.exe'
+$exe = Join-Path $out 'AgentDeck.exe'
 New-Item -Path $out,$cache -ItemType Directory -Force | Out-Null
 $files = [ordered]@{
     "Microsoft.Web.WebView2.Core.dll" = "lib/net462/Microsoft.Web.WebView2.Core.dll"
@@ -13,6 +13,7 @@ $files = [ordered]@{
     "WebView2Loader.dll" = "runtimes/win-x64/native/WebView2Loader.dll"
 }
 
+if (!$SdkDirectory -and (Test-Path -LiteralPath "$cache\$version\WebView2Loader.dll")) { $SdkDirectory = "$cache\$version" }
 if (!$SdkDirectory) {
     $SdkDirectory = Join-Path $cache $version
     New-Item -Path $SdkDirectory -ItemType Directory -Force | Out-Null
@@ -51,7 +52,7 @@ foreach ($name in $files.Keys) {
     } else { $options += "/r:$path" }
     $options += "/resource:$path,$name"
 }
-foreach ($name in 'index.html','app.js','models.js','style.css') {
+foreach ($name in 'index.html','app.js','models.js','deck.js','style.css','local.css','deck.css') {
     $options += "/resource:$root\ui\$name,$name"
 }
 $options += "/resource:$PSScriptRoot\desktop.css,desktop.css"

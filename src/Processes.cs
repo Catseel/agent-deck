@@ -96,5 +96,29 @@ namespace AgentDeck
                 return output.Result.Trim();
             }
         }
+
+        // NUL-delimited UTF-8 preserves spaces, Unicode and path separators in .gitignore matches.
+        public static HashSet<string> Ignored(string cwd, List<string> paths, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (paths.Count == 0) return new HashSet<string>();
+            using (var p = Start(Find("git.exe"), cwd, "check-ignore", "--no-index", "-z", "--stdin"))
+            using (token.Register(() => Kill(p)))
+            {
+                var output = p.StandardOutput.ReadToEndAsync();
+                var errors = p.StandardError.ReadToEndAsync();
+                var bytes = Encoding.UTF8.GetBytes(String.Join("\0", paths) + "\0");
+                p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                p.StandardInput.Close();
+                if (!p.WaitForExit(30000))
+                {
+                    Kill(p);
+                    throw new TimeoutException("匹配 .gitignore 超时");
+                }
+                token.ThrowIfCancellationRequested();
+                Json.Require(p.ExitCode == 0 || p.ExitCode == 1, "无法读取忽略规则 · " + Json.Clip(errors.Result.Trim(), 300));
+                return new HashSet<string>(output.Result.Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries), StringComparer.OrdinalIgnoreCase);
+            }
+        }
     }
 }

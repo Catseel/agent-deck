@@ -80,7 +80,7 @@ namespace AgentDeck
             Json.Require(initializer != null && initializer.role == "initializer" && initializer.enabled && initializer.id == "setup", "项目初始化成员无效");
             foreach (Agent a in agents.Concat(new[] { initializer }))
             {
-                Json.Require(a != null && Regex.IsMatch(a.id ?? "", @"\A[a-z0-9_-]{1,40}\z") && (a == initializer || ids.Add(a.id)), "成员 ID 重复或无效");
+                Json.Require(a != null && Regex.IsMatch(a.id ?? "", @"\A[a-z0-9_-]{1,40}\z") && ids.Add(a.id), "成员 ID 重复或无效");
                 Json.Require(!String.IsNullOrWhiteSpace(a.name) && a.name.Length <= 40 && !String.IsNullOrWhiteSpace(a.rules) && a.rules.Length <= 6000, "请输入名称和规则，长度上限分别为 40 和 6000 字");
                 Json.Require(a.model != null && a.model.Length <= 128 && !a.model.Any(Char.IsControl) && a.budget >= 0 && a.budget <= 100000000, "模型名或 Token 预算无效");
                 if (a.provider != "codex") Provider.Find(a.provider);
@@ -96,7 +96,7 @@ namespace AgentDeck
     {
         public string id, role, name, phase, model, provider, status = "queued", detail = "", result = "", path;
         public long tokens, input, output, cached;
-        public bool metered;
+        public bool metered, attempted, partial;
         public int budget;
     }
 
@@ -109,14 +109,14 @@ namespace AgentDeck
     public class Run
     {
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
-        public string repo, task, path, branch, revision, status = "running", stage = "prepare", outcome = "";
+        public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
         public string started = DateTime.Now.ToString("o"), ended;
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();
         public long Tokens { get { return steps.Sum(s => s.tokens); } }
         public object Brief()
         {
-            return new { id, repo, task = Json.Clip(task, 160), path, started, ended, status, Tokens };
+            return new { id, repo, reader, task = Json.Clip(task, 160), path, started, ended, status, Tokens };
         }
     }
 }

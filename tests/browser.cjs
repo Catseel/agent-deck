@@ -4,10 +4,10 @@ const assert=require('node:assert/strict')
 const path=require('node:path')
 const fs=require('node:fs')
 const {setTimeout:wait}=require('node:timers/promises')
-const root=path.resolve(__dirname,'../..')
+const root=path.resolve(__dirname,'..')
 const home=fs.mkdtempSync(path.join(root,'.tmp-ui-'))
 const output=path.join(root,'docs/screenshots/agent-console')
-const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'tools/agent-console/artifacts/win-x64/AgentDeck.exe'),['--headless',home],{windowsHide:true})
+const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe'),['--headless',home],{windowsHide:true})
 async function main(){
   let browser
   try {
@@ -39,7 +39,7 @@ async function main(){
     await shot('overview')
     await click('nav:models')
     await shot('models')
-    assert.equal(await page.locator('.source').count(),6)
+    assert.equal(await page.locator('.source').count(),7)
     for(const id of ['deepseek','glm','kimi','gemini','claude']){
       await click('provider:'+id)
       assert.ok((await dialog.locator('[name=address]').inputValue()).startsWith('https://'))
@@ -57,7 +57,7 @@ async function main(){
     await click('nav:settings')
     await click('project')
     await dialog.locator('[name=repo]').fill(root)
-    await dialog.getByRole('button',{name:'验证并保存',exact:true}).click()
+    await dialog.getByRole('button',{name:'保存并检查环境',exact:true}).click()
     await close()
     await click('verify')
     await click('setup')
@@ -129,13 +129,13 @@ async function main(){
     await shot('project')
     await dialog.locator('textarea').fill('保留需求内容')
     await click('switch')
-    await dialog.getByRole('button',{name:'验证并保存',exact:true}).click()
+    await dialog.getByRole('button',{name:'保存并检查环境',exact:true}).click()
     await page.waitForSelector('#repo-result.ready')
     assert.equal(await dialog.locator('textarea').inputValue(),'保留需求内容')
     await click('cancel')
     for(const width of [1366,1024,768,390,320]){
       await page.setViewportSize({width,height:850})
-      for(const view of ['dashboard','team','models','settings','history']){
+      for(const view of ['dashboard','team','models','settings','history','usage']){
         await click('nav:'+view)
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),view+' overflows '+width)
       }

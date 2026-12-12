@@ -5,3 +5,5 @@ node_modules/
 *.exe
 *.zip
 *.log
+.tmp-*/
+docs/screenshots/

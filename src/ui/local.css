@@ -1,0 +1,10 @@
+/* Model connections and local server discovery */
+.local-routes{grid-template-columns:repeat(auto-fit,minmax(min(100%,345px),1fr));margin-bottom:18px}
+.provider-mark.local{background:#efedff;color:var(--brand)}
+.local-routes footer{flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.local-routes footer span{margin-right:auto}
+.local-routes footer .route-all{background:#f4f2ff;border-color:#e8e3ff}
+.server-presets{display:flex;align-items:center;gap:9px;margin-top:18px}
+.server-presets button{font-size:12px;padding:5px 10px;color:var(--brand)}
+.model-choose input{flex:1}
+#available-models{width:100%;margin-top:8px}

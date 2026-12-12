@@ -4,12 +4,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {setTimeout:wait} = require('node:timers/promises')
 
-const root=path.resolve(__dirname,'../..')
+const root=path.resolve(__dirname,'..')
 const tmp=fs.mkdtempSync(path.join(root,'.tmp-deck-'))
 const repo=path.join(tmp,'测试 project')
 const home=path.join(tmp,'data')
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
-const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'tools/agent-console/artifacts/win-x64/AgentDeck.exe')
+const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe')
 const fixture=path.join(tmp,'codex.exe')
 const env={...process.env}
 const key=Object.keys(env).find(k=>k.toLowerCase()==='path')
@@ -63,11 +63,11 @@ async function main() {
   git(repo,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-m','base')
   git(repo,'remote','add','origin',repo)
   fs.writeFileSync(path.join(repo,'base.txt'),'uncommitted')
-  let lastId
+  let lastId,total
   await launch(async({api,post,state})=>{
     const {team}=await state()
     assert.equal((await post('start',{task:'before configuration'})).status,400)
-    assert.equal((await post('project',{repo:tmp})).status,400)
+    assert.equal((await post('project',{repo:path.join(tmp,'nonexistent')})).status,400)
     assert.equal((await api('project',{repo})).repo,repo)
     assert.equal((await api('verify')).repo,repo)
     assert.equal((await post('start',{task:'stale',repo:tmp})).status,400)
@@ -85,8 +85,25 @@ async function main() {
     oldTeam.agents[0].provider='unknown'
     assert.equal((await post('config',oldTeam)).status,400)
     git(repo,'remote','rename','origin','unavailable')
-    assert.equal((await post('verify')).status,400)
-    assert.equal((await post('start',{task:'missing remote'})).status,400)
+    assert.equal((await api('verify')).repo,repo)
+    await api('draft',{repo, task:'检查改动', reader:'web'})
+    const draft=(await state()).drafts[0]
+    assert.equal((await api('read-draft',{id:draft.id})).reader,'web')
+    assert.equal((await state()).usage.all.total.tokens,0)
+    await api('start',{...draft})
+    await until(async()=>!(await state()).busy)
+    const read=await state()
+    assert.equal(read.current.status,'done',read.current.outcome)
+    assert.equal(read.current.stage,'inspect')
+    assert.equal(read.current.steps.length,1)
+    assert.equal(read.drafts.length,0)
+    assert.equal(read.usage.all.total.tokens,50)
+    assert.equal(read.usage.project.total.cached,4)
+    assert.equal(read.usage.today.total.input,40)
+    assert.equal(read.usage.today.total.output,10)
+    assert.ok(read.scan.git)
+    assert.equal((await post('start',{task:'unknown',reader:'missing'})).status,400)
+    console.log('PASS first scan, draft, local Git read-only task, usage breakdown')
     git(repo,'remote','rename','unavailable','origin')
     console.log('PASS existing team migration and default project revalidation')
     team.agents[0].model='custom-model'
@@ -108,6 +125,8 @@ async function main() {
       assert.equal((await post('config',team)).status,400)
     })
     assert.equal(r.Tokens,300)
+    assert.equal((await state()).usage.all.total.tokens,350)
+    assert.equal((await state()).usage.all.total.count,7)
     assert.equal(r.steps[1].model,'custom-model')
     assert.equal(git(r.path,'diff','--cached','--name-only'),'dev-1.txt\ndev-2.txt')
     assert.equal((await run('BLOCK','blocked')).steps.length,1)
@@ -137,9 +156,11 @@ async function main() {
     const early=await run('DEVLIMIT','failed')
     assert.match(early.outcome,/预算/)
     assert.equal(early.stage,'develop')
+    total=(await state()).usage.all.total.tokens
   })
   await launch(async({state,api})=>{
     assert.equal((await state()).project,repo)
+    assert.equal((await state()).usage.all.total.tokens,total)
     assert.equal((await state()).team.agents[1].budget,25)
     assert.equal((await api('history',{id:lastId})).stage,'develop')
     console.log('PASS local history and configuration persisted')
@@ -152,6 +173,7 @@ async function main() {
     const setup=(await state()).setup
     assert.equal(setup.status,'ready',JSON.stringify(setup))
     assert.equal(setup.tokens,50)
+    assert.equal((await state()).usage.all.total.tokens,total+50)
     assert.equal(setup.model,'setup-only')
     assert.equal((await state()).current.id,lastId)
     assert.equal(git(repo,'status','--porcelain'),'M base.txt')
@@ -174,9 +196,11 @@ async function main() {
     const team=(await state()).team
     team.initializer.budget=10
     await api('config',team)
+    const beforeRepair=(await state()).usage.all.total.tokens
     await api('initialize',{repo,reuse:true})
     await until(async()=>!(await state()).busy)
     assert.equal((await state()).setup.status,'ready')
+    assert.equal((await state()).usage.all.total.tokens,beforeRepair)
     await api('initialize',{repo})
     await until(async()=>!(await state()).busy)
     assert.match((await state()).setup.detail,/预算/)
@@ -189,15 +213,31 @@ async function main() {
     git(repo,'add','fake-escape.csproj')
     git(repo,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-m','change manifest')
     const stale=await run('stale')
-    assert.equal(stale.status,'failed')
-    assert.equal(stale.Tokens,0)
+    assert.equal(stale.status,'done')
+    assert.equal(stale.Tokens,300)
     assert.equal((await state()).setup.status,'stale')
-    assert.equal((await post('start',{task:'stale again'})).status,400)
+    assert.equal((await run('stale again')).status,'done')
     await api('initialize',{repo})
     await until(async()=>!(await state()).busy)
     assert.match((await state()).setup.detail,/未知/)
     assert.equal(git(repo,'status','--porcelain'),'M base.txt')
     console.log('PASS restart, reuse, local repair, budget, manifest invalidation and unsafe plan rejection')
+    total=(await state()).usage.all.total.tokens
+  })
+  const usageDir=path.join(home,'usage')
+  const receipt={project:repo, date:'2000-01-01',kind:'task',
+    meters:[{agent:'web',name:'old alias',provider:'codex',model:'earlier',metered:true,input:8,cached:2,output:2,tokens:10}]}
+  for(let i=0;i<35;i++) {
+    fs.writeFileSync(path.join(usageDir,'archive-'+i+'.json'), JSON.stringify(receipt))
+    fs.writeFileSync(path.join(home,'history','2000-'+i+'.json'),JSON.stringify({id:'archive-'+i,repo,task:'archive',status:'done',steps:[]}))
+  }
+  await launch(async({state})=>{
+    const s=await state()
+    assert.equal(s.history.length,30)
+    assert.equal(s.usage.all.total.tokens,total+350)
+    assert.equal(s.usage.today.total.tokens,total)
+    assert.equal(s.usage.project.total.tokens,total+350)
+    console.log('PASS restart with over 30 tasks, full ledger, today and project filters')
   })
 }
 main().catch(fail)

@@ -96,9 +96,12 @@ namespace AgentDeck
                     html = html.Replace("</head>", "<link rel=\"stylesheet\" href=\"/desktop.css\"></head>");
                     return Response(200, "text/html", Encoding.UTF8.GetBytes(html));
                 case "/app.js":
+                case "/deck.js":
                 case "/models.js":
                     return Response(200, "text/javascript", DesktopApp.Resource(path.Substring(1)));
                 case "/style.css":
+                case "/local.css":
+                case "/deck.css":
                 case "/desktop.css":
                     return Response(200, "text/css", DesktopApp.Resource(path.Substring(1)));
                 default:

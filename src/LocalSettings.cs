@@ -25,7 +25,7 @@ namespace AgentDeck
                     try
                     {
                         using (var dialog = new FolderBrowserDialog {
-                            Description = "选择已克隆的 Git 仓库根目录", ShowNewFolderButton = false,
+                            Description = "选择本地项目文件夹或 Git 仓库根目录", ShowNewFolderButton = false,
                             SelectedPath = Directory.Exists(initial) ? initial : ""
                         })
                         using (var owner = new Form { TopMost = true, ShowInTaskbar = false, Opacity = 0 })
@@ -50,13 +50,10 @@ namespace AgentDeck
         {
             var path = (value ?? "").Trim().Trim('"');
             Json.Require(path.Length >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') && Directory.Exists(path),
-                "项目目录不存在，请在配置与迁移中导入本机仓库");
+                "项目目录不存在，请选择本机的项目文件夹");
+            token.ThrowIfCancellationRequested();
             path = Path.GetFullPath(path).TrimEnd('\\');
-            Json.Require(path.Length > 2 && (File.Exists(Path.Combine(path, ".git")) || Directory.Exists(Path.Combine(path, ".git"))),
-                "请选择包含 .git 的仓库根目录");
-            Json.Require(Processes.Git(path, token, "rev-parse", "--is-inside-work-tree") == "true", "目录不是有效的 Git 工作树");
-            var remotes = Processes.Git(path, token, "remote").Split(new[] { '\r', '\n' });
-            Json.Require(remotes.Contains("origin"), "仓库缺少 origin 远端，无法获取 main");
+            Json.Require(path.Length > 2, "请选择具体的项目文件夹，不能选择整个磁盘");
             return path;
         }
     }
@@ -71,6 +68,7 @@ namespace AgentDeck
         public readonly string Id, Name, BaseUrl;
         public readonly string[] Suggestions;
         public bool Claude { get { return Id == "claude"; } }
+        public bool Local { get { return Id == "local"; } }
         public string Route { get { return Claude ? "/messages" : "/chat/completions"; } }
 
         Provider(string id, string name, string address, params string[] models)
@@ -82,6 +80,7 @@ namespace AgentDeck
         }
 
         public static readonly Provider[] All = {
+            new Provider("local", "本地模型", "http://127.0.0.1:11434/v1"),
             new Provider("claude", "Claude", "https://api.anthropic.com/v1", "claude-sonnet-5-5", "claude-sonnet-4-6"),
             new Provider("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "deepseek-v4-pro"),
             new Provider("glm", "GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-5.4", "glm-5.3-flash"),
@@ -98,7 +97,7 @@ namespace AgentDeck
 
         public ProviderConfig Default()
         {
-            return new ProviderConfig { address = BaseUrl, model = Suggestions[0] };
+            return new ProviderConfig { address = BaseUrl, model = Suggestions.FirstOrDefault() ?? "" };
         }
 
         public void Validate(ProviderConfig value)
@@ -106,9 +105,14 @@ namespace AgentDeck
             Uri url;
             Json.Require(value.address != null && value.address.Length <= 512 &&
                 Uri.TryCreate(value.address, UriKind.Absolute, out url) &&
-                (url.Scheme == "https" || (url.Scheme == "http" && url.Host == "127.0.0.1")) &&
+                (Local ? (url.Scheme == "http" || url.Scheme == "https") &&
+                     (url.Host == "127.0.0.1" || url.Host == "localhost" || url.Host == "[::1]") :
+                     url.Scheme == "https" || (url.Scheme == "http" && url.Host == "127.0.0.1")) &&
                 String.IsNullOrEmpty(url.Query + url.Fragment + url.UserInfo) && !value.address.Contains("\\") &&
-                !value.address.Any(Char.IsWhiteSpace) && !value.address.EndsWith(Route, StringComparison.OrdinalIgnoreCase),
+                !value.address.Any(ch => Char.IsWhiteSpace(ch) || Char.IsControl(ch)) &&
+                !value.address.EndsWith(Route, StringComparison.OrdinalIgnoreCase) &&
+                !value.address.EndsWith("/models", StringComparison.OrdinalIgnoreCase),
+                Local ? "请填写本机基础地址，如 http://127.0.0.1:11434/v1。仅支持 127.0.0.1、localhost 或 [::1]，不要附加接口名、参数或凭据。" :
                 "请填写 HTTPS 基础地址，不含凭据、参数和接口后缀。本地调试仅支持 http://127.0.0.1");
             Json.Require(!String.IsNullOrWhiteSpace(value.model) && value.model.Length <= 128 &&
                 !value.model.Any(Char.IsControl), "请填写有效的模型 ID");
@@ -139,7 +143,8 @@ namespace AgentDeck
             return Provider.All.Select(p => {
                 var c = configs[p.Id];
                 return new { id = p.Id, name = p.Name, url = p.BaseUrl, route = p.Route,
-                    suggestions = p.Suggestions, c.address, c.model, configured = !String.IsNullOrEmpty(c.encrypted) };
+                    suggestions = p.Suggestions, c.address, c.model, hasKey = !String.IsNullOrEmpty(c.encrypted),
+                    configured = p.Local ? !String.IsNullOrWhiteSpace(c.model) : !String.IsNullOrEmpty(c.encrypted) };
             }).ToArray();
         }
 
@@ -153,12 +158,12 @@ namespace AgentDeck
             if (key.Length > 0)
                 config.encrypted = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key),
                     Binding(p, config.address), DataProtectionScope.CurrentUser));
-            else
+            else if (!p.Local || (old.address == config.address && !Object.Equals(request.Get("clearKey"), true)))
             {
                 Json.Require(old.address == config.address, "修改服务地址时必须重新输入 API Key");
                 config.encrypted = old.encrypted;
             }
-            Json.Require(!String.IsNullOrEmpty(config.encrypted), "请先填写 API Key");
+            Json.Require(p.Local || !String.IsNullOrEmpty(config.encrypted), "请先填写 API Key");
             return config;
         }
 
@@ -170,7 +175,9 @@ namespace AgentDeck
 
         public static string Key(Provider p, ProviderConfig config)
         {
+            Json.Require(!p.Local || !String.IsNullOrWhiteSpace(config.model), "请先在模型中心配置本地模型");
             p.Validate(config);
+            if (p.Local && String.IsNullOrEmpty(config.encrypted)) return "";
             Json.Require(!String.IsNullOrEmpty(config.encrypted), "请先在模型中心配置 " + p.Name);
             try
             {

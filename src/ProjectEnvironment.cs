@@ -14,7 +14,8 @@ namespace AgentDeck
     {
         public string status = "idle", detail = "", summary = "", fingerprint, revision, finished, model, provider;
         public string sdk, dotnetRoot, nuget, node, pnpm, bin, frontend, modules;
-        public long tokens;
+        public long tokens, input, output, cached;
+        public bool metered, partial, attempted;
         public bool offline, planned;
         public string cli;
         public string[] commands = new string[0];
@@ -31,6 +32,7 @@ namespace AgentDeck
         readonly object gate;
         SetupState savedPlan;
         public SetupState State { get; private set; }
+        public Action Checkpoint;
         public bool Running { get { return State.status == "running"; } }
 
         static string Hash(string text)
@@ -70,7 +72,7 @@ namespace AgentDeck
             savedPlan = reuse ? State : null;
             Directory.CreateDirectory(directory);
             State = new SetupState { status = "running" };
-            Progress("获取 origin/main，准备独立工作区");
+            Progress("检查项目基线，准备独立工作区");
             Json.Save(file, State);
         }
 
@@ -131,6 +133,11 @@ namespace AgentDeck
                 + "优先检查仓库的 critical 门禁（若有）。projects 只列必需 dotnet restore 入口的仓库相对 .csproj 路径，用 / 分隔，项目引用无需重复。"
                 + "pnpm 表示是否需要安装已锁定的前端依赖。只有必需环境超出上述能力时 supported=false。summary 简述必需和可选项。"
                 + "\n清单路径\n" + Json.Clip(Json.Encode(files), 5500) + "\n清单摘要\n" + Json.Clip(String.Join("\n", snippets), 12000);
+            lock (gate)
+            {
+                State.attempted = true;
+                if (Checkpoint != null) Checkpoint();
+            }
             var answer = Codex.Execute(analysis, a, providers.For(a), prompt, Schema, team.timeout,
                 msg => { lock (gate) State.detail = a.name + " · " + Json.Clip(msg, 180); },
                 usage => {
@@ -138,6 +145,12 @@ namespace AgentDeck
                     {
                         Json.Require(usage.Get("totalTokens") != null, "初始化缺少用量回报");
                         State.tokens = Convert.ToInt64(usage["totalTokens"]);
+                        State.input = Convert.ToInt64(usage.Get("inputTokens"));
+                        State.output = Convert.ToInt64(usage.Get("outputTokens"));
+                        State.cached = Convert.ToInt64(usage.Get("cachedInputTokens"));
+                        State.metered = true;
+                        State.partial = Object.Equals(usage.Get("partial"), true);
+                        if (Checkpoint != null) Checkpoint();
                         Json.Require(a.budget == 0 || State.tokens < a.budget, "初始化达到 Token 预算");
                     }
                 }, model => { lock (gate) State.model = model; }, token);
@@ -163,14 +176,16 @@ namespace AgentDeck
         public void Initialize(Team team, LocalProviders providers, CancellationToken token)
         {
             string checkout = Path.Combine(directory, "src-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string source = null;
             bool created = false;
             try
             {
-                Processes.Git(repo, token, "fetch", "origin", "refs/heads/main:refs/remotes/origin/main");
-                State.revision = Processes.Git(repo, token, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}");
+                var baseline = Workspace.Prepare(repo, checkout + "-snapshot", token, Progress);
+                source = baseline.Repository;
+                State.revision = baseline.Revision;
                 string[] files;
-                State.fingerprint = Fingerprint(repo, State.revision, token, out files);
-                Processes.Git(repo, token, "worktree", "add", "--detach", checkout, State.revision);
+                State.fingerprint = Fingerprint(source, State.revision, token, out files);
+                Processes.Git(source, token, "worktree", "add", "--detach", checkout, State.revision);
                 created = true;
                 if (savedPlan == null) Plan(checkout, files, team, providers, token);
                 else
@@ -183,7 +198,6 @@ namespace AgentDeck
                     State.summary = savedPlan.summary;
                     State.provider = savedPlan.provider;
                     State.model = savedPlan.model;
-                    State.tokens = savedPlan.tokens;
                     State.log = savedPlan.log;
                     Progress("复用已验证的计划，本次修复没有调用模型");
                 }
@@ -208,7 +222,7 @@ namespace AgentDeck
             {
                 if (created)
                 {
-                    try { Processes.Git(repo, CancellationToken.None, "worktree", "remove", checkout); }
+                    try { Processes.Git(source, CancellationToken.None, "worktree", "remove", checkout); }
                     catch (Exception)
                     {
                         lock (gate)
@@ -223,7 +237,7 @@ namespace AgentDeck
 
         public Dictionary<string,string> Attach(string path, string revision, CancellationToken token, bool check)
         {
-            if (State.status == "idle") return null;
+            if (check && State.status != "ready") return null;
             Json.Require(State.status == "ready", "项目环境尚未就绪，请在「配置与迁移」重新初始化");
             try
             {
@@ -240,6 +254,7 @@ namespace AgentDeck
             {
                 token.ThrowIfCancellationRequested();
                 Fail(ex.Message + (State.planned ? " 清单未变时可选择修复依赖。" : ""), "stale");
+                if (check) return null;
                 throw;
             }
         }

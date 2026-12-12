@@ -89,11 +89,11 @@ namespace AgentDeck
                 return;
             }
             string path = first[1];
-            if (relay == null && first[0] == "GET" && (path == "/" || path == "/style.css" || path == "/app.js" || path == "/models.js"))
+            if (relay == null && first[0] == "GET" && new[] { "/", "/style.css", "/app.js", "/models.js", "/deck.js", "/deck.css", "/local.css" }.Contains(path))
             {
                 string file = path == "/" ? "index.html" : path.Substring(1);
                 using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(file)))
-                    Reply(stream, "200 OK", path == "/" ? "text/html" : path == "/style.css" ? "text/css" : "text/javascript", reader.ReadToEnd());
+                    Reply(stream, "200 OK", path == "/" ? "text/html" : path.EndsWith(".css") ? "text/css" : "text/javascript", reader.ReadToEnd());
                 return;
             }
             int size;

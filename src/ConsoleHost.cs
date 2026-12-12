@@ -8,12 +8,24 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace AgentDeck
 {
+    public sealed class Draft
+    {
+        public string id, task, repo, reader, saved;
+    }
+
     sealed class ConsoleHost : IDisposable
     {
         readonly object gate = new object();
         readonly string home, config, history;
         readonly CancellationTokenSource shutdown = new CancellationTokenSource();
         readonly List<Run> records = new List<Run>();
+        readonly List<Draft> drafts = new List<Draft>();
+        readonly string draftFile;
+        readonly UsageLedger ledger;
+        ProjectScan scan;
+        string scanError;
+        bool scanning;
+        CancellationTokenSource scanJob;
         CancellationTokenSource stop;
         Team team;
         ProjectEnvironment setup;
@@ -32,6 +44,9 @@ namespace AgentDeck
             config = Path.Combine(home, "team.json");
             history = Path.Combine(home, "history");
             Directory.CreateDirectory(history);
+            ledger = new UsageLedger(home, message => warning = message);
+            draftFile = Path.Combine(home, "drafts.json");
+            if (File.Exists(draftFile)) drafts = Json.Read<List<Draft>>(File.ReadAllText(draftFile));
             team = File.Exists(config) ? Json.Read<Team>(File.ReadAllText(config)) : Team.Default();
             team.Validate();
             foreach (var path in Directory.GetFiles(history, "*.json").OrderByDescending(x => x).Take(30))
@@ -54,7 +69,61 @@ namespace AgentDeck
             }
             providers = new LocalProviders(home);
             setup = new ProjectEnvironment(home, project, gate);
+            if (!String.IsNullOrEmpty(project)) ScanProject();
             Probe();
+        }
+
+        void ScanProject()
+        {
+            if (scanJob != null) scanJob.Cancel();
+            var source = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+            scanJob = source;
+            var path = project;
+            scanning = true;
+            scan = null;
+            scanError = "";
+            Task.Run(() => {
+                ProjectScan result = null;
+                string error = "";
+                try { result = ProjectScan.Inspect(ProjectDirectory.Verify(path, source.Token), source.Token); }
+                catch (Exception ex) { error = ex.Message; }
+                lock (gate)
+                {
+                    if (source == scanJob)
+                    {
+                        scan = result;
+                        scanning = false;
+                        scanError = error;
+                        scanJob = null;
+                    }
+                    source.Dispose();
+                }
+            });
+        }
+
+        void DraftAction(Map req, bool remove)
+        {
+            string id = req.Str("id");
+            var item = drafts.FirstOrDefault(d => d.id == id);
+            Json.Require(id == "" || item != null, "该草稿已不存在");
+            var next = drafts.Where(d => d != item).ToList();
+            if (!remove)
+            {
+                string text = req.Str("task").Trim();
+                Json.Require(text.Length > 0 && text.Length <= 16000 && next.Count < 100, "任务需为 1 至 16000 字，最多保留 100 条草稿");
+                Json.Require(req.Str("repo") == project && project != "", "请确认当前项目目录");
+                next.Insert(0, new Draft { id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
+                    reader = req.Str("reader"), task = text, saved = DateTime.Now.ToString("o") });
+            }
+            Json.Save(draftFile, next);
+            drafts.Clear();
+            drafts.AddRange(next);
+        }
+
+        void RequireRuntime(IEnumerable<Agent> members)
+        {
+            Json.Require(env.sandbox && (env.ready || members.All(a => a.provider != "codex")),
+                env.error ?? "请等待 Git 和 Codex CLI 检查完成");
         }
 
         void Probe()
@@ -69,34 +138,44 @@ namespace AgentDeck
 
         void InitializeProject(bool reuse = false)
         {
-            Json.Require(!Busy && env.ready, "请等待当前任务结束，并确认 Codex 已连接");
+            Json.Require(!Busy, "请等待当前任务结束");
             var a = team.initializer;
+            if (!reuse) RequireRuntime(new[] { a });
             if (!reuse && a.provider != "codex") LocalProviders.Key(Provider.Find(a.provider), providers.For(a));
             setup.Begin(reuse);
+            string id = Guid.NewGuid().ToString("N");
+            setup.Checkpoint = () => { if (!reuse) ledger.Setup(id, project, a, setup.State); };
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             job = Task.Run(() => {
                 try { setup.Initialize(team, providers, stop.Token); }
-                finally { lock (gate) { stop.Dispose(); stop = null; } }
+                finally { lock (gate) { setup.Checkpoint(); stop.Dispose(); stop = null; } }
             });
         }
 
         void Start(Map request)
         {
             Json.Require(stop == null, "已有任务正在执行");
-            Json.Require(env.ready, "请先完成环境检查");
             Json.Require(request.Str("repo") == "" || request.Str("repo") == project, "默认项目已变更，请重新验证");
             var repo = ProjectDirectory.Verify(project, shutdown.Token);
-            Json.Require(setup.State.status == "idle" || setup.State.status == "ready", "项目环境尚未就绪，请前往配置与迁移重新初始化");
-            providers.Verify(team);
+            string reader = request.Str("reader");
+            var members = team.agents.Where(a => a.enabled && (reader == "" || reader == a.id)).ToArray();
+            Json.Require(members.Length > 0, "只读任务的成员不存在或已停用，请重新选择");
+            RequireRuntime(members);
+            foreach (var a in members.Where(a => a.provider != "codex"))
+                LocalProviders.Key(Provider.Find(a.provider), providers.For(a));
             string task = request.Str("task").Trim();
             Json.Require(task.Length > 0 && task.Length <= 16000, "请输入 1 至 16000 字的任务描述");
-            current = new Run { repo = Path.GetFullPath(repo), task = task };
+            var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
+            if (draft != null && draft.repo == repo) DraftAction(request, true);
+            current = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-            var scheduler = new Scheduler(team, current, gate, stop, Path.Combine(home, "work"), providers, setup);
+            var scheduler = new Scheduler(team, current, gate, stop, Path.Combine(home, "work"), providers, setup,
+                () => ledger.TaskRun(current));
             job = Task.Run(() => {
                 scheduler.Execute();
                 lock (gate)
                 {
+                    ledger.TaskRun(current);
                     records.Insert(0, current);
                     if (records.Count > 30) records.RemoveAt(30);
                     try { Json.Save(Path.Combine(history, current.id + ".json"), current); }
@@ -129,6 +208,7 @@ namespace AgentDeck
                         Json.Save(projectFile, new { repo = path });
                         project = path;
                         setup = new ProjectEnvironment(home, project, gate);
+                        ScanProject();
                         if (Object.Equals(data.Get("initialize"), true) && setup.State.status != "ready") InitializeProject();
                     }
                     else
@@ -139,22 +219,26 @@ namespace AgentDeck
                 }
                 return Json.Encode(new { repo = path });
             }
-            if (route == "/provider" || route == "/test-provider" || route == "/forget-provider")
+            if (route == "/provider" || route == "/test-provider" || route == "/forget-provider" || route == "/list-models")
             {
                 var request = Json.Read<Map>(body);
                 var provider = Provider.Find(request.Str("id"));
+                if (route == "/list-models") request["model"] = "discovery";
                 ProviderConfig config;
                 lock (gate)
                 {
                     Json.Require(!Busy, "任务执行期间不可调整模型服务");
                     config = route == "/forget-provider" ? provider.Default() : providers.Prepare(provider, request);
-                    if (route != "/test-provider")
+                    if (route != "/test-provider" && route != "/list-models")
                     {
                         providers.Save(provider, config);
                         return "{}";
                     }
                 }
-                return Json.Encode(ModelApi.Test(provider, config, shutdown.Token));
+                if (route == "/list-models") return Json.Encode(ModelApi.Models(provider, config, shutdown.Token));
+                return Json.Encode(ModelApi.Test(provider, config, shutdown.Token, totals => {
+                    lock (gate) ledger.Test(provider, config, totals);
+                }));
             }
             lock (gate)
             {
@@ -162,7 +246,17 @@ namespace AgentDeck
                 {
                     case "/state":
                         return Json.Encode(new { team, env, current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
-                            history = records.Select(r => r.Brief()) });
+                            scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, task = Json.Clip(d.task, 160) }),
+                            usage = ledger.Summary(project), history = records.Select(r => r.Brief()) });
+                    case "/scan":
+                        Json.Require(!String.IsNullOrEmpty(project), "请先选择项目文件夹");
+                        ScanProject();
+                        break;
+                    case "/draft": DraftAction(Json.Read<Map>(body), false); break;
+                    case "/discard": DraftAction(Json.Read<Map>(body), true); break;
+                    case "/read-draft":
+                        var draftId = Json.Read<Map>(body).Str("id");
+                        return Json.Encode(drafts.Single(d => d.id == draftId));
                     case "/history":
                         var id = Json.Read<Map>(body).Str("id");
                         return Json.Encode(records.Single(r => r.id == id));

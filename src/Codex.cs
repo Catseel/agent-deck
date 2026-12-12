@@ -12,7 +12,7 @@ namespace AgentDeck
     public class Diagnostics
     {
         public string git, codex, error;
-        public bool ready, checking = true;
+        public bool ready, sandbox, checking = true;
         public string[] models = new string[0];
     }
 
@@ -106,11 +106,7 @@ namespace AgentDeck
                     {
                         rpc.Initialize();
                         var account = rpc.Request("account/read", new { refreshToken = false });
-                        Json.Require(account.Get("account") != null || Object.Equals(account.Get("requiresOpenaiAuth"), false),
-                            "请在终端运行 codex login，然后重新检查");
-                        var list = rpc.Request("model/list", new { limit = 100 });
-                        d.models = ((System.Collections.IEnumerable)list["data"]).Cast<Map>().Select(m => m.Str("model"))
-                            .Where(m => m.Length > 0).Distinct().ToArray();
+                        bool signedIn = account.Get("account") != null || Object.Equals(account.Get("requiresOpenaiAuth"), false);
                         // Verify effective policies without sending a turn or consuming model tokens.
                         foreach (var write in new[] { false, true })
                         {
@@ -119,7 +115,12 @@ namespace AgentDeck
                             });
                             VerifySandbox(test, write);
                         }
+                        d.sandbox = true;
+                        Json.Require(signedIn, "Codex CLI 已连接，账号未登录。请运行 codex login 或为团队配置本地模型。");
                         d.ready = true;
+                        var list = rpc.Request("model/list", new { limit = 100 });
+                        d.models = ((System.Collections.IEnumerable)list["data"]).Cast<Map>().Select(m => m.Str("model"))
+                            .Where(m => m.Length > 0).Distinct().ToArray();
                     }
                 }
                 catch (Exception ex) { d.error = timeout.IsCancellationRequested ? "环境检查超时" : ex.Message; }
@@ -129,18 +130,18 @@ namespace AgentDeck
         }
 
         public static string Execute(string cwd, Agent a, ProviderConfig provider, string prompt, object schema, int minutes,
-            Action<string> activity, Action<Map> usage, Action<string> model, CancellationToken stop, IDictionary<string,string> variables = null)
+            Action<string> activity, Action<Map> usage, Action<string> model, CancellationToken stop, IDictionary<string,string> variables = null, bool readOnly = false)
         {
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop))
             {
                 timeout.CancelAfter(TimeSpan.FromMinutes(minutes));
                 try
                 {
-                    using (var relay = provider == null ? null : new ModelRelay(a, provider, timeout.Token))
+                    using (var relay = provider == null ? null : new ModelRelay(a, provider, timeout.Token, usage))
                     using (var rpc = new Codex(Processes.Find("codex.exe"), cwd, timeout.Token, relay, variables))
                     {
                         rpc.Initialize();
-                        bool write = a.role == "developer";
+                        bool write = !readOnly && a.role == "developer";
                         var started = rpc.Request("thread/start", new {
                             cwd, ephemeral = true, approvalPolicy = "never",
                             sandbox = write ? "workspace-write" : "read-only",
@@ -148,6 +149,7 @@ namespace AgentDeck
                             model = relay != null ? relay.Model : String.IsNullOrEmpty(a.model) ? null : a.model,
                             developerInstructions = "你是本地协作台分配的" + a.name + "。仅在当前工作区完成指定任务，工作区已由调度器创建。"
                                 + "禁止自行切换分支、创建工作树、提交、推送、创建 PR、部署或启动其他代理。不要输出凭据。用中文报告事实和限制。\n" + a.rules
+                                + (readOnly ? "\n本次为只读分析，禁止更改任何文件，直接答复用户。" : "")
                         });
                         VerifySandbox(started, write);
                         Json.Require(relay == null || started.Str("modelProvider") == "agentdeck",
@@ -163,7 +165,7 @@ namespace AgentDeck
                             switch (msg.Str("method"))
                             {
                                 case "thread/tokenUsage/updated":
-                                    usage(p.Child("tokenUsage").Child("total"));
+                                    if (relay == null) usage(p.Child("tokenUsage").Child("total"));
                                     break;
                                 case "model/rerouted":
                                     model(p.Str("toModel"));
@@ -181,8 +183,8 @@ namespace AgentDeck
                                 case "item/completed":
                                     if (item.Str("type") == "agentMessage")
                                     {
-                                        answer = item.Str("text");
-                                        if (item.Str("phase") == "commentary") activity(Json.Clip(answer, 180));
+                                        if (item.Str("phase") == "commentary") activity(Json.Clip(item.Str("text"), 180));
+                                        else if (item.Str("phase") == "" || item.Str("phase") == "final_answer") answer = item.Str("text");
                                     }
                                     break;
                                 case "turn/completed":
