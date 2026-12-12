@@ -22,6 +22,9 @@ namespace AgentDeck
         readonly List<Draft> drafts = new List<Draft>();
         readonly string draftFile;
         readonly UsageLedger ledger;
+        readonly ReplyStore replies;
+        ProjectConversations conversations = new ProjectConversations();
+        string pinned;
         ProjectScan scan;
         string scanError;
         bool scanning;
@@ -44,6 +47,7 @@ namespace AgentDeck
             config = Path.Combine(home, "team.json");
             history = Path.Combine(home, "history");
             Directory.CreateDirectory(history);
+            replies = new ReplyStore(home);
             ledger = new UsageLedger(home, message => warning = message);
             draftFile = Path.Combine(home, "drafts.json");
             if (File.Exists(draftFile)) drafts = Json.Read<List<Draft>>(File.ReadAllText(draftFile));
@@ -71,6 +75,17 @@ namespace AgentDeck
             setup = new ProjectEnvironment(home, project, gate);
             if (!String.IsNullOrEmpty(project)) ScanProject();
             Probe();
+        }
+
+        internal void PinProject(string path)
+        {
+            var verified = ProjectDirectory.Verify(path, shutdown.Token);
+            lock (gate)
+            {
+                Json.Require(!Busy && String.Equals(project, verified, StringComparison.OrdinalIgnoreCase),
+                    "快捷方式与本地配置指向不同项目，已取消打开。请重新创建项目入口。");
+                pinned = project;
+            }
         }
 
         void ScanProject()
@@ -158,7 +173,7 @@ namespace AgentDeck
             Json.Require(request.Str("repo") == "" || request.Str("repo") == project, "默认项目已变更，请重新验证");
             var repo = ProjectDirectory.Verify(project, shutdown.Token);
             string reader = request.Str("reader");
-            var members = team.agents.Where(a => a.enabled && (reader == "" || reader == a.id)).ToArray();
+            var members = team.agents.Where(a => a.enabled && (reader == "" || (reader == "@lead" ? a.role == "manager" : reader == a.id))).ToArray();
             Json.Require(members.Length > 0, "只读任务的成员不存在或已停用，请重新选择");
             RequireRuntime(members);
             foreach (var a in members.Where(a => a.provider != "codex"))
@@ -168,9 +183,13 @@ namespace AgentDeck
             var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
             if (draft != null && draft.repo == repo) DraftAction(request, true);
             current = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
+            current.allowDevelopment = reader == "@lead" && Object.Equals(request.Get("allowDevelopment"), true);
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             var scheduler = new Scheduler(team, current, gate, stop, Path.Combine(home, "work"), providers, setup,
-                () => ledger.TaskRun(current));
+                () => ledger.TaskRun(current), step => {
+                    try { replies.Archive(current, step); }
+                    catch (Exception ex) { warning = "阶段对话保存失败 · " + ex.Message; }
+                });
             job = Task.Run(() => {
                 scheduler.Execute();
                 lock (gate)
@@ -188,6 +207,26 @@ namespace AgentDeck
 
         public string Handle(string route, string body)
         {
+            if (route == "/conversations" || route == "/conversation")
+            {
+                string path;
+                ProjectConversations source;
+                var data = Json.Read<Map>(body);
+                lock (gate)
+                {
+                    Json.Require(!String.IsNullOrEmpty(project) && data.Str("repo") == project, "项目已切换，请重新打开会话列表");
+                    path = project;
+                    source = conversations;
+                }
+                // Reading Codex history never holds the scheduling lock or submits a turn.
+                object result = route == "/conversations" ? source.List(path, shutdown.Token) :
+                    source.Read(path, data.Str("id"), data.Str("cursor"), shutdown.Token);
+                lock (gate)
+                {
+                    Json.Require(source == conversations && project == path, "项目已切换，已丢弃旧会话");
+                    return Json.Encode(result);
+                }
+            }
             if (route == "/browse")
             {
                 string initial;
@@ -205,6 +244,9 @@ namespace AgentDeck
                     if (route == "/project")
                     {
                         Json.Require(!Busy, "任务执行期间不可切换默认项目");
+                        Json.Require(pinned == null || String.Equals(pinned, path, StringComparison.OrdinalIgnoreCase),
+                            "此窗口已绑定项目，请通过其他项目入口或主程序打开");
+                        conversations = new ProjectConversations();
                         Json.Save(projectFile, new { repo = path });
                         project = path;
                         setup = new ProjectEnvironment(home, project, gate);
@@ -246,8 +288,11 @@ namespace AgentDeck
                 {
                     case "/state":
                         return Json.Encode(new { team, env, current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
-                            scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, task = Json.Clip(d.task, 160) }),
+                            pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, task = Json.Clip(d.task, 160) }),
                             usage = ledger.Summary(project), history = records.Select(r => r.Brief()) });
+                    case "/profile-usage":
+                        Json.Require(pinned == null, "请在默认窗口汇总各工作区用量");
+                        return Json.Encode(ledger.AllProfiles());
                     case "/scan":
                         Json.Require(!String.IsNullOrEmpty(project), "请先选择项目文件夹");
                         ScanProject();
@@ -260,6 +305,14 @@ namespace AgentDeck
                     case "/history":
                         var id = Json.Read<Map>(body).Str("id");
                         return Json.Encode(records.Single(r => r.id == id));
+                    case "/replies":
+                        var query = Json.Read<Map>(body);
+                        var runId = query.Str("id");
+                        var item = current != null && current.id == runId ? current : records.FirstOrDefault(r => r.id == runId);
+                        int index;
+                        Json.Require(item != null && (pinned == null || item.repo == pinned), "任务不存在或已切换项目");
+                        Json.Require(Int32.TryParse(Convert.ToString(query.Get("step")), out index), "无效的任务阶段");
+                        return Json.Encode(replies.Read(item, index));
                     case "/config":
                         Json.Require(!Busy, "请等待本轮任务结束后再改动团队");
                         var fresh = Json.Read<Team>(body);

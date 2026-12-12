@@ -133,6 +133,41 @@ async function main(){
     await page.waitForSelector('#repo-result.ready')
     assert.equal(await dialog.locator('textarea').inputValue(),'保留需求内容')
     await click('cancel')
+    // Synthetic thread pages only. Never request the user's real Codex history.
+    await page.route('**/conversations',route=>route.fulfill({json:{threads:[
+      {title:'验收用会话 <script>',id:'fixture',source:'vscode'}
+    ]}}))
+    const reads=[]
+    await page.route('**/conversation',route=>{
+      const {cursor,repo,id}=route.request().postDataJSON()
+      reads.push({cursor,repo,id})
+      return route.fulfill({json:{active:reads.length===1,messages:[
+        {role:'user',turn:1,text:'原始问题 <img src=x>'},
+        {role:'assistant',turn:1,text:'进度信息',phase:'commentary'},
+        {role:'assistant',turn:1,text:cursor?'更早的记录':'最新回复',phase:'final_answer'}
+      ],nextCursor:cursor?null:'earlier'}})
+    })
+    await click('nav:history')
+    await click('conversations')
+    await click('conversation:fixture')
+    await dialog.getByText('最新回复',{exact:true}).waitFor()
+    assert.equal(await dialog.locator('img,script').count(),0)
+    assert.equal(await dialog.locator('.question p').textContent(),'原始问题 <img src=x>')
+    await dialog.locator('.progress summary').click()
+    assert.equal(await dialog.locator('.progress p').textContent(),'进度信息')
+    await page.waitForFunction(()=>!document.querySelector('#conversation-form').innerText.includes('自动同步中'))
+    assert.equal(reads.length,2)
+    await click('older')
+    await dialog.getByText('更早的记录',{exact:true}).waitFor()
+    await click('newer')
+    await dialog.getByText('最新回复',{exact:true}).waitFor()
+    await click('latest')
+    await page.waitForSelector('dialog [data-do=latest]:enabled')
+    assert.deepEqual(reads.map(x=>x.cursor),['','','earlier','',''])
+    assert.ok(reads.every(x=>x.repo===root && x.id==='fixture'))
+    await shot('conversation-sample')
+    await click('cancel')
+    console.log('PASS project conversation paging, refresh, text escaping and progress')
     for(const width of [1366,1024,768,390,320]){
       await page.setViewportSize({width,height:850})
       for(const view of ['dashboard','team','models','settings','history','usage']){

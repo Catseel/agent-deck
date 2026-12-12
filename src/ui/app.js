@@ -8,10 +8,11 @@ sessionStorage.deck = key
 history.replaceState(null, '', '/')
 let state, selected = null, view = 'dashboard', timer, flashTimer, offline = false
 const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化'}
-const stages = {prepare:'准备仓库',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
+const stages = {prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
 const statuses = {running:'执行中', done:'已完成', failed:'失败', blocked:'未通过', stopped:'已停止', queued:'等待中', idle:'待命', off:'已停用'}
 const pages = {dashboard:'总览', team:'Agent 管理', models:'模型中心', history:'任务管理', settings:'配置与迁移', usage:'Token 用量'}
 const paths = {
+  chat:'M4 4h16v13H9l-5 4zM8 9h8M8 13h5',
   models:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5',
   logo:'M12 3 2 8l10 5 10-5z M2 12l10 5 10-5 M2 16l10 5 10-5',
   dashboard:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -138,21 +139,6 @@ function activity(run) {
     }).join('')}</div></section></div>`
 }
 
-function report(r) {
-  return `<section class="panel report">
-    <div class="panelhead">${badge(r.status)}<strong>${stages[r.stage]}</strong><small>${new Date(r.started).toLocaleString()} · ${elapsed(r)} · ${usage(r.steps).text} tokens</small></div>
-    <p class="task">${esc(r.task)}</p>
-    <div class="phases">${Object.entries(stages).filter(([k])=>r.reader?['prepare','inspect'].includes(k):k!=='inspect').map(([k,name],i,all)=>{
-      const index=all.findIndex(([phase])=>phase===r.stage)
-      return `<span class="${i<index || r.status==='done'?'complete':i===index?'active':''}">${name}</span>`
-    }).join('')}</div>
-    <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
-    ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
-    ${r.steps.map((s,i)=>`<details id="step-${i}"><summary>${esc(s.name)} · ${stages[s.phase]}　${badge(s.status)} <small>${esc(s.detail)}</small></summary>
-      <small>${esc(s.path)}</small><small>${source(s.provider).name} · ${esc(s.model)} · ${s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${count(s.tokens)}`:'暂未上报用量'}</small>
-      <pre>${esc(s.result || s.detail)}</pre></details>`).join('')}
-  </section>`
-}
 function teamPage() {
   return `<div class="cards">${[...state.team.agents,state.team.initializer].map(a=>`<section class="panel person">
     <div class="row">${avatar(a)}<div class="grow"><h2 class="truncate">${esc(a.name)}</h2><small>${roles[a.role]}</small></div>${badge(status(a))}</div>
@@ -177,7 +163,8 @@ function render() {
   const {env, busy, warning} = state
   const current=state.current?.repo===state.project ? state.current : null
   if ($('launch')) refreshLaunch()
-  const opened = [...document.querySelectorAll('details[open]')].map(el=>el.id)
+  if ($('reply-form')) updateLiveReply()
+  const opened = [...document.querySelectorAll('main details[open]')].map(el=>el.id)
   const scroll = document.querySelector('.feed')?.scrollTop
   const sideScroll = document.querySelector('.people')?.scrollTop
   const btn = view==='usage' ? button('nav:settings','用量限制','settings') : view==='team' ? button('new','新建子 Agent','plus','primary',busy) :
@@ -186,9 +173,9 @@ function render() {
   $('sidebar').innerHTML=sidebar()
   $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
     dashboard:state.project?'查看团队分工、实时进度和用量':'选择本地项目，开始团队协作',team:'编辑每位成员的模型、规则和预算',
-    models:'管理服务连接、API 密钥和默认模型',history:'管理草稿、跟踪执行进度，查看最近 30 次任务的交付结果',usage:'本机累计统计，包含任务、初始化和模型连接测试',settings:'管理本机连接、并发限制和团队配置'
+    models:'管理服务连接、API 密钥和默认模型',history:'管理草稿、跟踪执行进度，查看最近 30 次任务的交付结果',usage:state.pinned?'该项目窗口的任务、初始化和模型连接测试':'统计当前窗口用量，也可汇总各项目窗口',settings:'管理本机连接、并发限制和团队配置'
   }[view]}</small></div><div class="row actions">
-    ${view==='dashboard'?`<span class="live"><i class="dot ${offline?'failed':'done'}"></i>${offline?'连接断开':'实时同步'}</span>`:''}${btn}</div></header>
+    ${view==='dashboard'?`<span class="live"><i class="dot ${offline?'failed':'done'}"></i>${offline?'连接断开':'实时同步'}</span>`:''}${!busy&&['dashboard','history'].includes(view)?button('lead','交给主控','chat','lead-open'):''}${btn}</div></header>
     ${warning?`<p class="alert">${esc(warning)}</p>`:''}
     ${!env.checking && !env.sandbox && view==='dashboard'?`<div class="alert">${esc(env.error)}${button('nav:settings','检查环境','arrow','quiet')}</div>`:''}
     ${view==='dashboard'?projectSummary()+setupPanel(true)+metrics(current)+(current?report(current):'')+graph()+activity(current):
@@ -298,6 +285,11 @@ document.addEventListener('click', async e=>{
       break
     case 'cancel': dialog.close(); break
     case 'task': newTask(); break
+    case 'lead': newTask('','@lead'); break
+    case 'reply': openStep(Number(id)); break
+    case 'conversations': await projectSessions(); break
+    case 'conversation': openConversation(id); break
+    case 'profile-usage': await profileUsage(); break
     case 'scope': meterScope=id; render(); break
     case 'filter': boardFilter=id; render(); break
     case 'resume': await openSaved(id,true); break
@@ -343,6 +335,7 @@ document.addEventListener('submit',async e=>{
     await save({...state.team, ...Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v)]))})
   } else if(e.target===$('launch')) {
     const draft=e.submitter?.value==='draft'
+    data.allowDevelopment=data.reader==='@lead' && data.allowDevelopment==='on' && !draft
     if(!draft && $('launch-button').disabled) return
     if (e.target.dataset.submitting) return
     e.target.dataset.submitting='true'

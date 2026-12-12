@@ -52,7 +52,7 @@ foreach ($name in $files.Keys) {
     } else { $options += "/r:$path" }
     $options += "/resource:$path,$name"
 }
-foreach ($name in 'index.html','app.js','models.js','deck.js','style.css','local.css','deck.css') {
+foreach ($name in 'index.html','app.js','models.js','deck.js','style.css','local.css','deck.css','replies.css','replies.js') {
     $options += "/resource:$root\ui\$name,$name"
 }
 $options += "/resource:$PSScriptRoot\desktop.css,desktop.css"

@@ -15,6 +15,18 @@ const env={...process.env}
 const key=Object.keys(env).find(k=>k.toLowerCase()==='path')
 env[key]=tmp+';'+env[key]
 const fail=err=>{console.error(err);process.exitCode=1}
+const progress='进度 · 正在核验任务范围'
+const synthesis='前端与接口已完成只读核对。建议先补齐空状态提示，再验证异常响应。'
+const longAnswer='长回复开头\n'+'文'.repeat(16000)+'\n长回复末尾'
+
+async function replyBody(api,id,step=0) {
+  const {messages,notice}=await api('replies',{id,step})
+  assert.equal(notice,'')
+  assert.deepEqual(messages.map(m=>[m.id,m.phase]),[['progress','commentary'],['final','final_answer']])
+  assert.equal(messages[0].text,progress)
+  assert.ok(messages.every(m=>Number.isFinite(Date.parse(m.at))))
+  return messages[1].text
+}
 
 async function until(fn,limit=30000) {
   const end=Date.now()+limit
@@ -63,7 +75,7 @@ async function main() {
   git(repo,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-m','base')
   git(repo,'remote','add','origin',repo)
   fs.writeFileSync(path.join(repo,'base.txt'),'uncommitted')
-  let lastId,total
+  let lastId,total,longId,consultId
   await launch(async({api,post,state})=>{
     const {team}=await state()
     assert.equal((await post('start',{task:'before configuration'})).status,400)
@@ -96,6 +108,8 @@ async function main() {
     assert.equal(read.current.status,'done',read.current.outcome)
     assert.equal(read.current.stage,'inspect')
     assert.equal(read.current.steps.length,1)
+    assert.equal(read.current.outcome,'测试项目结构清晰，建议补充构建与异常处理测试。')
+    assert.equal(await replyBody(api,read.current.id),read.current.outcome)
     assert.equal(read.drafts.length,0)
     assert.equal(read.usage.all.total.tokens,50)
     assert.equal(read.usage.project.total.cached,4)
@@ -108,8 +122,8 @@ async function main() {
     console.log('PASS existing team migration and default project revalidation')
     team.agents[0].model='custom-model'
     await api('config',team)
-    async function run(task,status,verify) {
-      await api('start',{task})
+    async function run(task,status,verify,options={}) {
+      await api('start',{task,...options})
       if(verify) await verify()
       const r=await until(async()=>{const s=await state(); return !s.busy && s.current})
       assert.equal(r.status,status,JSON.stringify(r))
@@ -129,6 +143,49 @@ async function main() {
     assert.equal((await state()).usage.all.total.count,7)
     assert.equal(r.steps[1].model,'custom-model')
     assert.equal(git(r.path,'diff','--cached','--name-only'),'dev-1.txt\ndev-2.txt')
+    const lead=(task,status='done',allowDevelopment=false)=>run(task,status,null,{reader:'@lead',allowDevelopment})
+    const direct=await lead('LEAD_DIRECT TEST_TURN_ITEMS_ONLY')
+    assert.deepEqual(direct.steps.map(s=>s.phase),['route'])
+    assert.equal(direct.Tokens,50)
+    assert.equal(direct.outcome,'已核对项目，当前问题无需分工。')
+    assert.equal(await replyBody(api,direct.id),direct.outcome)
+    const consult=await lead('LEAD_CONSULT')
+    consultId=consult.id
+    assert.equal(consult.Tokens,200)
+    assert.deepEqual(consult.steps.map(s=>[s.phase,s.id]),[
+      ['route','lead'],['consult','web'],['consult','api'],['synthesis','lead']
+    ])
+    assert.equal(git(consult.path,'status','--porcelain'),'')
+    const plan=await replyBody(api,consultId)
+    assert.match(plan,/请前端和接口成员分别核对/)
+    assert.doesNotMatch(plan,/assignments|"route"|"summary"/)
+    for(const step of [1,2]) {
+      const member=consult.steps[step]
+      assert.match(member.assignment,step===1?/页面提示/:/异常响应/)
+      assert.ok(plan.includes(member.assignment))
+      assert.equal(await replyBody(api,consultId,step),member.result)
+    }
+    assert.equal(consult.outcome,synthesis)
+    assert.equal(await replyBody(api,consultId,3),synthesis)
+    assert.equal((await post('replies',{id:consultId,step:4})).status,400)
+    assert.equal((await post('replies',{id:'unknown',step:0})).status,400)
+    const denied=await lead('LEAD_WRITE','failed')
+    assert.match(denied.outcome,/超出授权/)
+    assert.deepEqual(denied.steps.map(s=>s.phase),['route'])
+    assert.equal(git(denied.path,'status','--porcelain'),'')
+    const allowed=await lead('LEAD_WRITE','done',true)
+    assert.deepEqual(allowed.steps.map(s=>s.phase),['route','environment','plan','develop','develop','review','finish'])
+    assert.equal(allowed.Tokens,350)
+    assert.equal(git(allowed.path,'diff','--cached','--name-only'),'dev-1.txt\ndev-2.txt')
+    const long=await run('TEST_LONG TEST_DELTA_ONLY','done',null,{reader:'web'})
+    longId=long.id
+    assert.ok(long.steps[0].result.length<longAnswer.length)
+    assert.equal(long.steps[0].replies,undefined)
+    assert.equal(await replyBody(api,longId),longAnswer)
+    const missing=await run('TEST_COMMENTARY_ONLY','failed',null,{reader:'web'})
+    assert.match(missing.outcome,/未返回最终消息/)
+    assert.deepEqual((await api('replies',{id:missing.id,step:0})).messages.map(m=>m.phase),['commentary'])
+    console.log('PASS lead routing, read-only consultation, explicit development consent and public replies')
     assert.equal((await run('BLOCK','blocked')).steps.length,1)
     assert.equal((await run('REJECT','blocked')).steps.length,6)
     assert.equal((await run('INVALID','failed')).steps.length,2)
@@ -136,7 +193,12 @@ async function main() {
     assert.equal(conflict.stage,'integrate')
     assert.match(conflict.outcome,/无法应用/)
     const stopped=await run('WAIT','stopped',async()=>{
-      await until(async()=>(await state()).current.Tokens>0)
+      const live=await until(async()=>{
+        const {busy,current}=await state()
+        return busy && current.Tokens===50 && current.steps[0].replyVersion>0 && current
+      })
+      const {messages}=await api('replies',{id:live.id,step:0})
+      assert.deepEqual(messages.map(m=>[m.phase,m.text]),[['commentary',progress]])
       await api('stop')
     })
     assert.equal(stopped.Tokens,50)
@@ -163,6 +225,12 @@ async function main() {
     assert.equal((await state()).usage.all.total.tokens,total)
     assert.equal((await state()).team.agents[1].budget,25)
     assert.equal((await api('history',{id:lastId})).stage,'develop')
+    for(let i=0;i<2;i++) {
+      assert.equal(await replyBody(api,longId),longAnswer)
+      assert.equal(await replyBody(api,consultId,3),synthesis)
+    }
+    assert.equal((await state()).usage.all.total.tokens,total)
+    console.log('PASS long replies and synthesis restored without additional token charges')
     console.log('PASS local history and configuration persisted')
     const team=(await state()).team
     team.agents[1].budget=0

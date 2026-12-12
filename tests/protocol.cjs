@@ -75,8 +75,13 @@ async function main(){
     assert.equal(s.current.status,'done',s.current.outcome)
     assert.equal(s.current.Tokens,600)
     assert.equal(s.current.steps[0].cached,40)
+    const messages=async step=>(await api('replies',{id:s.current.id,step})).messages
+    assert.deepEqual((await messages(2)).filter(m=>m.phase==='final_answer').map(m=>m.text),['协议测试完成'])
+    assert.ok((await messages(1)).some(m=>m.text.includes('检查文件') && !m.text.includes('assignments')))
+    assert.ok((await messages(4)).some(m=>m.text==='环境与事件测试'))
+    assert.equal((await api('profile-usage')).total.tokens,600)
     assert.equal(calls,5)
-    console.log('PASS real Codex CLI, loopback provider, usage and structured outputs')
+    console.log('PASS real Codex CLI, loopback provider, usage, public replies and structured outputs')
   } finally {
     fs.writeFileSync(path.join(home,'stop'),'')
     if(child.exitCode===null) await new Promise(resolve=>child.once('exit',resolve))

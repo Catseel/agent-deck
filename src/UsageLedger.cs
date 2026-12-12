@@ -26,6 +26,7 @@ namespace AgentDeck
         readonly Dictionary<string,Receipt> entries = new Dictionary<string,Receipt>();
         readonly string directory;
         readonly Action<string> warn;
+        bool loadIncomplete;
         object summary;
         string cachedDay, cachedProject;
         static string Today { get { return DateTime.Today.ToString("yyyy-MM-dd"); } }
@@ -35,16 +36,46 @@ namespace AgentDeck
             this.warn = warn;
             directory = Path.Combine(home, "usage");
             Directory.CreateDirectory(directory);
-            foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
+            ReadReceipts(directory, (id, receipt) => entries[id] = receipt, ref loadIncomplete);
+            if (loadIncomplete) warn("部分用量记录无法读取，统计可能不完整");
+        }
+
+        static bool IsRegularDirectory(string path)
+        {
+            var flags = File.GetAttributes(path);
+            return (flags & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+        }
+
+        static void ReadReceipts(string path, Action<string,Receipt> accept, ref bool incomplete)
+        {
+            try
             {
-                try
+                if (!IsRegularDirectory(path)) { incomplete = true; return; }
+                foreach (var file in Directory.EnumerateFiles(path, "*.json"))
                 {
-                    var r = Json.Read<Receipt>(File.ReadAllText(file));
-                    if (r.meters == null || r.meters.Any(x => x == null)) throw new InvalidDataException();
-                    entries[Path.GetFileNameWithoutExtension(file)] = r;
+                    try
+                    {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                            throw new InvalidDataException();
+                        // Other processes replace checkpoints atomically. Do not block a replacement.
+                        Receipt r;
+                        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                        using (var reader = new StreamReader(stream))
+                        {
+                            if (stream.Length > 1048576) throw new InvalidDataException();
+                            r = Json.Read<Receipt>(reader.ReadToEnd());
+                        }
+                        if (r == null || r.meters == null || r.meters.Length == 0 ||
+                            r.meters.Any(x => x == null || x.tokens < 0 || x.cached < 0 || x.input < 0 || x.output < 0))
+                            throw new InvalidDataException();
+                        accept(Path.GetFileNameWithoutExtension(file), r);
+                    }
+                    catch (Exception) { incomplete = true; }
                 }
-                catch (Exception) { warn("部分用量记录无法读取，统计可能不完整"); }
             }
+            catch (DirectoryNotFoundException) { } // New profile with no usage yet.
+            catch (FileNotFoundException) { }
+            catch (Exception) { incomplete = true; }
         }
 
         void Save(string id, string project, string kind, Meter[] meters)
@@ -106,6 +137,36 @@ namespace AgentDeck
                 models = rows.GroupBy(x => new { x.provider, x.model }).Select(g => new { g.Key.provider, g.Key.model, stats = Group(g) }).ToArray(),
                 categories = data.GroupBy(r => r.kind).Select(g => new { kind = g.Key, stats = Group(g.SelectMany(r => r.meters)) }).ToArray()
             };
+        }
+
+        // Called only on demand by the unpinned desktop. Do not construct or write a child ledger.
+        public object AllProfiles()
+        {
+            var rows = entries.Values.SelectMany(r => r.meters).ToList();
+            int profiles = rows.Count == 0 ? 0 : 1;
+            bool incomplete = loadIncomplete;
+            string projects = Path.Combine(Path.GetDirectoryName(directory), "projects");
+            try
+            {
+                if (!IsRegularDirectory(projects)) incomplete = true;
+                else foreach (var profile in Directory.EnumerateDirectories(projects))
+                {
+                    var key = Path.GetFileName(profile);
+                    if (key.Length != 32 || !key.All(Uri.IsHexDigit)) continue;
+                    try
+                    {
+                        if (!IsRegularDirectory(profile)) { incomplete = true; continue; }
+                        int previous = rows.Count;
+                        ReadReceipts(Path.Combine(profile, "usage"), (id, r) => rows.AddRange(r.meters), ref incomplete);
+                        if (rows.Count > previous) profiles++;
+                    }
+                    catch (Exception) { incomplete = true; }
+                }
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (FileNotFoundException) { }
+            catch (Exception) { incomplete = true; }
+            return new { total = Group(rows), profiles, incomplete };
         }
 
         public object Summary(string project)

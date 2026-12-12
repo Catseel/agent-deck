@@ -39,7 +39,7 @@ function tabs(action,active,options) {
   return `<div class="tabs">${Object.entries(options).map(([value,label])=>button(action+':'+value,label,null,value===active?'tab-active':'')).join('')}</div>`
 }
 function usagePage() {
-  const scopes={all:'全部记录',today:'今天'}
+  const scopes={all:'当前窗口累计',today:'今天'}
   if(state.project) scopes.project='当前项目'
   if(!scopes[meterScope]) meterScope='all'
   const data=state.usage[meterScope], totals=data.total
@@ -58,6 +58,7 @@ function usagePage() {
       '<div class="empty-line">暂无用量记录</div>'}</section>`
   return `<div class="row filter-row">${tabs('scope',meterScope,scopes)}<small>${meterScope==='project'?esc(projectName())+' · ':''}${data.tasks} 个任务 · ${totals.count} 轮调用</small></div>
     <div class="metrics token-metrics">${metrics.map(([i,k,n])=>`<div><small>${icon(i,16)}${k}</small><b>${count(n)}</b></div>`).join('')}</div>
+    ${state.pinned?'':`<div class="panel row profile-total"><div class="grow"><strong>跨工作区汇总</strong><small>合计默认窗口和各项目快捷方式的用量</small></div>${button('profile-usage','查看总量','usage')}</div>`}
     <section class="panel charge-panel"><div class="panelhead"><h2>${icon('usage')}用量来源</h2><small>单位为 Token</small></div>
     <div class="breakdown">${Object.keys(labels).filter(k=>meterScope!=='project'||k!=='test').map(k=>{
       const value=data.categories.find(x=>x.kind===k)?.stats.tokens||0
@@ -83,15 +84,30 @@ function historyPage() {
   const run=state.current?.status==='running'?state.current:null
   let rows=boardFilter==='all'||boardFilter==='draft'?state.drafts.map(d=>`<div class="draft-row">
     <button class="record" data-do="resume:${d.id}"><span class="badge idle"><i></i>草稿</span>
-    <span class="grow"><strong class="truncate">${esc(d.task)}</strong><small class="truncate">${d.reader?'只读分析':'团队开发'} · ${esc(d.repo)}</small></span>
+    <span class="grow"><strong class="truncate">${esc(d.task)}</strong><small class="truncate">${taskType(d)} · ${esc(d.repo)}</small></span>
     <small>${shortDate(d.saved)}</small>${icon('edit',16)}</button>${button('discard:'+d.id,'删除',null,'quiet')}</div>`).join(''):''
   rows+=state.history.filter(r=>boardFilter==='all'||(boardFilter==='done'&&r.status==='done')||(boardFilter==='attention'&&r.status!=='done')).map(r=>
     `<button class="record" data-do="record:${r.id}">${badge(r.status)}
-    <span class="grow"><strong class="truncate">${esc(r.task)}</strong><small class="truncate">${r.reader?'只读分析':'团队开发'} · ${esc(r.repo)}</small></span>
+    <span class="grow"><strong class="truncate">${esc(r.task)}</strong><small class="truncate">${taskType(r)} · ${esc(r.repo)}</small></span>
     <small>${shortDate(r.started)} · ${count(r.Tokens)} tokens</small>${icon('arrow',16)}</button>`).join('')
-  return `${run?report(run):''}<div class="row filter-row">
+  return `${run?report(run):latestAnswer()}${sessionEntry()}<div class="row filter-row">
     ${tabs('filter',boardFilter,{all:'全部',draft:'草稿 '+state.drafts.length,done:'已完成',attention:'未完成'})}
     <small>${state.history.length} 条执行记录</small></div><section class="panel">${rows||
       `<div class="empty">${icon('history',34)}<h2>${boardFilter==='all'?'尚无任务':'此分类暂无任务'}</h2>
       <p>可以先保存草稿，或将任务交给整个团队或一位只读成员。</p>${button('task','新建任务','plus','primary',state.busy)}</div>`}</section>`
+}
+
+async function profileUsage() {
+  modal(icon('usage')+'全部工作区用量','<div id="meter-result">正在汇总本机用量…</div>',
+    button('profile-usage','重新汇总','refresh')+button('cancel','完成',null,'primary'),'meter-form')
+  const panel=$('meter-result')
+  try {
+    const {total,profiles,incomplete}=await api('profile-usage')
+    if(!panel.isConnected) return
+    const labels={tokens:'总 Token',input:'输入',output:'输出',cached:'缓存输入'}
+    panel.innerHTML=`<small>${count(profiles)} 个有记录的工作区 · ${count(total.count)} 轮调用</small>
+      ${Object.keys(labels).map(k=>`<div class="row"><span>${labels[k]}</span><b>${count(total[k])}</b></div>`).join('')}
+      <small>缓存已计入输入。只汇总 Agent Deck 在本机保存的用量。</small>
+      ${incomplete||total.missing?'<p class="alert">部分记录未能读取或用量未完整上报，实际用量可能更高。</p>':''}`
+  } catch(e) { if(panel.isConnected) panel.textContent=e.message }
 }

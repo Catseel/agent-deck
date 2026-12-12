@@ -1,0 +1,192 @@
+'use strict'
+
+function taskType(run) {
+  return run.reader==='@lead'?'主控协作':run.reader?'只读分析':'团队开发'
+}
+function latestAnswer() {
+  const r=state.current
+  if (!r || r.repo!==state.project || boardFilter!=='all' || !r.outcome) return ''
+  return `<section class="panel latest-reply"><div class="panelhead"><h2>${icon('chat')}${r.status==='done'?'最近答复':'最近任务'}${badge(r.status)}</h2>
+    ${button('record:'+r.id,'任务详情','arrow','quiet')}</div>
+    <small class="truncate">${esc(r.task)}</small><p>${esc(r.outcome)}</p></section>`
+}
+function sessionEntry() {
+  return `<section class="panel session-entry row"><div class="grow"><h2>${icon('chat')}项目会话</h2>
+    <small>${state.project?'查看当前项目及其 Git 工作树的 Codex 记录':'选择本地项目后可查看 Codex 记录'}</small></div>
+    ${button('conversations','查看会话','arrow','',!state.project)}</section>`
+}
+function stageList(run) {
+  const names=['prepare']
+  if(run.reader==='@lead') names.push('route')
+  if(!run.reader || run.steps.some(s=>s.phase==='environment') || run.stage==='environment')
+    names.push('environment','plan','develop','integrate','review','finish')
+  else if(run.reader!=='@lead') names.push('inspect')
+  else if(run.steps.some(s=>s.phase==='consult') || run.stage==='consult') names.push('consult','synthesis')
+  const active=names.indexOf(run.stage)
+  return names.map((k,i)=>`<span class="${i<active||run.status==='done'?'complete':i===active?'active':''}">${stages[k]}</span>`).join('')
+}
+function stepMeta(s) {
+  const tokens=s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${usage([s]).text}`:'暂未上报用量'
+  return `<small>${esc(s.path)}</small><small>${esc(source(s.provider).name)} · ${esc(s.model)} · ${tokens}</small>`
+}
+function report(r) {
+  return `<section class="panel report">
+    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)} · ${stages[r.stage]}</strong><small>${shortDate(r.started)} · ${elapsed(r)} · ${usage(r.steps).text} tokens</small></div>
+    <p class="task">${esc(r.task)}</p>
+    <div class="phases">${stageList(r)}</div>
+    <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
+    ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
+    ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stages[s.phase]}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
+      ${stepMeta(s)}${s.assignment?`<p>分工　${esc(s.assignment)}</p>`:''}</details>
+      ${button('reply:'+i,s.model==='本地校验'?'查看报告':'查看回复','chat','step-link')}</div>`).join('')}
+  </section>`
+}
+
+function bubble(title,text,at,kind='') {
+  return `<article class="message ${kind}"><div>${esc(title)}${at?`<small>${shortDate(at)}</small>`:''}</div><p>${esc(text)}</p></article>`
+}
+function transcript(messages,name,live=false) {
+  let result='', progress=[]
+  function flush() {
+    if(!progress.length) return
+    result+=`<details class="progress" ${live?'open':''}><summary>进度消息 · ${progress.length}</summary>${progress.map(m=>`<p>${esc(m.text)}</p>`).join('')}</details>`
+    progress=[]
+  }
+  for(const m of messages) {
+    if(m.phase==='commentary') { progress.push(m); continue }
+    flush()
+    const label=m.phase==='partial_answer'?'部分回复':m.phase==='final_answer'?'最终回复':'回复'
+    result+=m.role==='user'?bubble('我的问题',m.text,m.at,'question'):bubble(name+' · '+label,m.text,m.at,'answer')
+  }
+  flush()
+  return result
+}
+function readingPane(id,title,footer) {
+  modal(title,`<div class="transcript" tabindex="0"><small>正在读取对话…</small></div>`,footer,id)
+  return $(id)
+}
+function visiblePane(form) { return dialog.open && form.isConnected && form.dataset.repo===state.project }
+function paintTranscript(form,html,follow=false) {
+  const pane=form.querySelector('.transcript')
+  const scroll=pane.scrollTop
+  const bottom=pane.scrollHeight-scroll-pane.clientHeight<38
+  const expanded=[...pane.querySelectorAll('details')].map(d=>d.open)
+  pane.innerHTML=html
+  pane.querySelectorAll('details').forEach((d,i)=>{ if(i<expanded.length) d.open=expanded[i] })
+  pane.scrollTop=follow && bottom?pane.scrollHeight:scroll
+}
+function openStep(index) {
+  const run=selected||state.current, step=run?.steps[index]
+  if(!step) return
+  const form=readingPane('reply-form',avatar(step)+`<span class="truncate">${esc(step.name)} · ${stages[step.phase]}</span>`,
+    button('reply-sync','同步最新','refresh','quiet')+button('copy-reply','复制回复','copy','',true)+button('cancel','返回任务',null,'primary'))
+  form.dataset.repo=state.project
+  form.run=run
+  form.index=index
+  form.querySelector('[data-do=reply-sync]').onclick=()=>updateLiveReply(true)
+  const copy=form.querySelector('[data-do=copy-reply]')
+  copy.onclick=async()=>{
+    await navigator.clipboard.writeText(form.answer)
+    copy.textContent='已复制'
+    setTimeout(()=>copy.innerHTML=icon('copy',16)+'复制回复',1600)
+  }
+  updateLiveReply(true)
+}
+async function updateLiveReply(force=false) {
+  const form=$('reply-form')
+  if(!form || !visiblePane(form)) return
+  if(form.loading) { form.pending=true; return }
+  const r=state.current?.id===form.run.id?state.current:form.run
+  const s=r.steps[form.index], key=[s.replyVersion,s.status,s.tokens,r.status].join('/')
+  if(!force && form.version===key) return
+  form.loading=true
+  try {
+    const {messages,notice}=await api('replies',{id:r.id,step:form.index})
+    if(!visiblePane(form)) return
+    const live=['queued','running'].includes(s.status)
+    const heading=`<div class="row reply-heading">${badge(s.status)}<small>${esc(s.model)} · ${usage([s]).text} tokens</small></div>`
+    const question=bubble('我的问题',r.task,r.started,'question')
+    const assignment=s.assignment?bubble('本次分工',s.assignment,s.started,'assignment'):''
+    const body=transcript(messages,s.name,live)
+    const note=notice || (live?'正在接收公开回复…':'')
+    paintTranscript(form,heading+question+assignment+body+(note?`<small class="reply-note">${esc(note)}</small>`:'')+
+      `<details class="reply-meta"><summary>工作区与用量明细</summary>${stepMeta(s)}</details>`,!!form.version)
+    form.answer=messages.filter(m=>m.phase==='final_answer').map(m=>m.text).join('\n\n')
+    form.querySelector('[data-do=copy-reply]').disabled=!form.answer
+    form.version=key
+    form.querySelector('[role=alert]')?.remove()
+  } catch(e) { if(visiblePane(form)) info(e.message) }
+  finally {
+    form.loading=false
+    if(form.pending && visiblePane(form)) { form.pending=false; updateLiveReply() }
+  }
+}
+
+async function projectSessions() {
+  const form=readingPane('thread-form',icon('chat',22)+'项目会话',
+    button('conversations','刷新列表','refresh')+button('cancel','返回任务',null,'primary'))
+  form.dataset.repo=state.project
+  try {
+    const {threads}=await api('conversations',{repo:form.dataset.repo})
+    if(!visiblePane(form)) return
+    form.threads=threads
+    const entries=threads.map(t=>`<button type="button" class="record" data-do="conversation:${esc(t.id)}">
+      ${icon(t.source==='subAgent'?'team':'chat')}<span class="grow"><strong class="truncate">${esc(t.title)}</strong>
+      <small>${t.source==='subAgent'?'子 Agent':'Codex'}${t.active?' · 进行中':''}${t.at?' · '+shortDate(t.at):''}</small></span>${icon('arrow',16)}</button>`).join('')
+    paintTranscript(form,`<small class="reply-note">${esc(state.project)} · 仅读取本机可用的会话</small>`+(entries||'<p class="notice">没有找到当前项目的 Codex 会话。</p>'))
+  } catch(e) { if(visiblePane(form)) paintTranscript(form,`<p class="alert">${esc(e.message)}</p>`) }
+}
+function openConversation(id) {
+  const thread=$('thread-form')?.threads?.find(t=>t.id===id)
+  if(!thread) return
+  const form=readingPane('conversation-form',icon('chat',22)+`<span class="truncate">${esc(thread.title)}</span>`,
+    button('conversations','会话列表',null,'quiet')+button('newer','较新记录',null,'',true)+button('older','更早记录',null,'',true)+button('latest','同步最新','refresh','primary'))
+  form.dataset.repo=state.project
+  const newer=form.querySelector('[data-do=newer]'), older=form.querySelector('[data-do=older]')
+  const latest=form.querySelector('[data-do=latest]')
+  let cursors=[], next=null, timer, previous
+  newer.onclick=()=>loadPage(cursors.slice(0,-1))
+  older.onclick=()=>loadPage([...cursors,next])
+  latest.onclick=()=>loadPage([])
+  async function loadPage(stack,auto=false) {
+    clearTimeout(timer)
+    if(latest.disabled || !visiblePane(form)) return
+    newer.disabled=older.disabled=latest.disabled=true
+    try {
+      const page=await api('conversation',{repo:form.dataset.repo,id,cursor:stack.at(-1)||''})
+      if(!visiblePane(form)) return
+      const groups=new Map()
+      for(const m of page.messages) {
+        if(!groups.has(m.turn)) groups.set(m.turn,[])
+        groups.get(m.turn).push(m)
+      }
+      const name=thread.source==='subAgent'?'子 Agent':'Codex'
+      const turns=[...groups.values()].map(rows=>`<section class="turn">${transcript(rows,name,page.active && rows[0].turn===1 && !stack.length)}</section>`).join('')
+      const html=`<small class="reply-note">第 ${stack.length+1} 页 · 每页最多 12 轮 · 最新对话在前${page.active&&!stack.length?' · 自动同步中':''}</small>`+
+        (turns||'<p class="notice">这页没有可显示的公开正文。</p>')
+      if(!auto || html!==previous) {
+        if(auto) paintTranscript(form,html)
+        else {
+          const pane=form.querySelector('.transcript')
+          pane.innerHTML=html
+          pane.scrollTop=0
+        }
+        previous=html
+      }
+      if(page.active && !stack.length) timer=setTimeout(()=>loadPage([],true),4000)
+      cursors=stack
+      next=page.nextCursor
+      form.querySelector('[role=alert]')?.remove()
+    } catch(e) {
+      if(visiblePane(form)) {
+        if(!form.querySelector('.turn')) paintTranscript(form,'<small>请刷新会话列表后重试。</small>')
+        info(e.message)
+      }
+    } finally {
+      newer.disabled=!cursors.length
+      older.disabled=!next
+      latest.disabled=false
+    }
+  }
+  loadPage([])
+}

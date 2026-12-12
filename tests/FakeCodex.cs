@@ -14,6 +14,10 @@ class FakeCodex
     static void Reply(int id, object result) { Emit(new { id, result }); }
     static void Event(string method, object args) { Emit(new { method, @params = args }); }
     static string directory = Path.GetFileName(Environment.CurrentDirectory);
+    const string WebTask = "检查列表没有数据时的页面提示。";
+    const string ApiTask = "检查接口请求失败时的异常响应。";
+    const string WebReport = "列表为空时页面缺少提示，建议显示暂无数据。";
+    const string ApiReport = "接口请求失败时应保留错误码，并提示用户稍后重试。";
 
     static void Main()
     {
@@ -38,8 +42,13 @@ class FakeCodex
                         approvalPolicy = "never", sandbox = new { type = write ? "workspaceWrite" : "readOnly" } });
                     break;
                 case "turn/start":
-                    Reply(id, new { turn = new { id = "one" } });
                     string task = param["input"][0]["text"];
+                    Event("item/started", new { threadId = "t", turnId = "one", item = new { type = "agentMessage", id = "progress", phase = "commentary", text = "" } });
+                    Event("item/agentMessage/delta", new { threadId = "t", turnId = "one", itemId = "progress", delta = "进度" });
+                    Event("item/completed", new { threadId = "t", turnId = "other", item = new { type = "agentMessage", id = "foreign", phase = "final_answer", text = "wrong turn" } });
+                    Reply(id, new { turn = new { id = "one" } });
+                    var progress = new { type = "agentMessage", id = "progress", phase = "commentary", text = "进度 · 正在核验任务范围" };
+                    Event("item/completed", new { threadId = "t", turnId = "one", item = progress });
                     Event("item/started", new { threadId = "t", item = new { type = "reasoning" } });
                     foreach (int amount in new [] { 20, 50 })
                         Event("thread/tokenUsage/updated", new { threadId = "t", tokenUsage = new { total =
@@ -58,6 +67,26 @@ class FakeCodex
                         File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
                         result = "offline fixture " + directory;
                     }
+                    else if (task.Contains("仅作只读判断"))
+                    {
+                        if (task.Contains("LEAD_CONSULT"))
+                            result = json.Serialize(new { route = "consult", summary = "请前端和接口成员分别核对空状态与异常响应。",
+                                assignments = new[] { new { id = "web", task = WebTask }, new { id = "api", task = ApiTask } } });
+                        // Deliberately request development even without authorization to exercise the host's check.
+                        else if (task.Contains("LEAD_WRITE"))
+                            result = json.Serialize(new { route = "develop", summary = "需要开发团队修改项目。", assignments = new object[0] });
+                        else
+                            result = json.Serialize(new { route = "answer", summary = "已核对项目，当前问题无需分工。", assignments = new object[0] });
+                    }
+                    else if (task.Contains("按以下分工只读分析"))
+                        result = task.Contains(WebTask) ? WebReport : task.Contains(ApiTask) ? ApiReport : "缺少明确分工。";
+                    else if (task.Contains("只读核对各成员报告"))
+                        result = task.Contains(WebReport) && task.Contains(ApiReport)
+                            ? "前端与接口已完成只读核对。建议先补齐空状态提示，再验证异常响应。"
+                            : "缺少成员报告，无法汇总。";
+                    else if (task.Contains("只读分析需求与项目"))
+                        result = task.Contains("TEST_LONG") ? "长回复开头\n" + new string('文', 16000) + "\n长回复末尾"
+                            : "测试项目结构清晰，建议补充构建与异常处理测试。";
                     else if (task.Contains("分派给多名"))
                     {
                         result = json.Serialize(new { assignments = new[] {
@@ -70,8 +99,18 @@ class FakeCodex
                             (task.Contains("REJECT") && task.Contains("只读审核"));
                         result = json.Serialize(new { pass = !fail, summary = fail ? "fixture rejected" : "fixture passed" });
                     }
-                    Event("item/completed", new { threadId = "t", item = new { type = "agentMessage", text = result } });
-                    Event("turn/completed", new { threadId = "t", turn = new { status = "completed" } });
+                    var answer = new { type = "agentMessage", id = "final", phase = "final_answer", text = result };
+                    bool noAnswer = task.Contains("TEST_COMMENTARY_ONLY");
+                    bool onlyItems = task.Contains("TEST_TURN_ITEMS_ONLY");
+                    bool onlyDelta = task.Contains("TEST_DELTA_ONLY");
+                    if (!noAnswer && !onlyItems)
+                    {
+                        Event("item/agentMessage/delta", new { threadId = "t", turnId = "one", itemId = "final", delta = result.Substring(0, result.Length / 2) });
+                        Event("item/agentMessage/delta", new { threadId = "t", turnId = "one", itemId = "final", delta = result.Substring(result.Length / 2) });
+                        if (!onlyDelta) Event("item/completed", new { threadId = "t", item = answer });
+                    }
+                    Event("turn/completed", new { threadId = "t", turn = new { id = "one", status = "completed",
+                        items = onlyDelta || noAnswer ? new object[] { progress } : new object[] { progress, answer } } });
                     break;
                 default: throw new Exception("Unexpected RPC method");
             }

@@ -13,10 +13,23 @@ try {
     & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll "/out:$out\codex.exe" tests\FakeCodex.cs
     if ($LASTEXITCODE) { throw 'FakeCodex build failed' }
     $files = (Get-ChildItem -Path 'src\*.cs').FullName
-    & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.FileSystem.dll /r:System.IO.Compression.dll /r:System.Net.Http.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /main:AgentDeck.WorkspaceTests "/out:$out\WorkspaceTests.exe" tests\WorkspaceTests.cs $files
-    if ($LASTEXITCODE) { throw 'Workspace tests build failed' }
-    & "$out\WorkspaceTests.exe"
-    if ($LASTEXITCODE) { throw 'Workspace tests failed' }
+    foreach ($suite in 'WorkspaceTests', 'ProfileTests', 'ReplyStreamTests', 'ProjectConversationsTests') {
+        $testFiles = $files
+        $testOut = $out
+        if ($suite -eq 'ProfileTests') {
+            $testFiles += (Resolve-Path -LiteralPath 'src\desktop\Profiles.cs').Path
+        }
+        if ($suite -eq 'ProjectConversationsTests') {
+            # This suite creates its own codex.exe on PATH. Keep the shared fixture out of its directory.
+            $testOut = Join-Path $root 'tests\artifacts\project-conversations'
+            New-Item -Path $testOut -ItemType Directory -Force | Out-Null
+        }
+        $runner = Join-Path $testOut "$suite.exe"
+        & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.FileSystem.dll /r:System.IO.Compression.dll /r:System.Net.Http.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/main:AgentDeck.$suite" "/out:$runner" "tests\$suite.cs" $testFiles
+        if ($LASTEXITCODE) { throw "$suite build failed" }
+        & $runner
+        if ($LASTEXITCODE) { throw "$suite failed" }
+    }
     & .\src\Build.cmd
     if ($LASTEXITCODE) { throw 'Test host build failed' }
     $suites = @('integration','protocol','local-models','providers')

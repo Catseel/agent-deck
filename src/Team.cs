@@ -95,6 +95,9 @@ namespace AgentDeck
     public class Step
     {
         public string id, role, name, phase, model, provider, status = "queued", detail = "", result = "", path;
+        public string assignment = "", started, ended;
+        public int replyVersion;
+        internal ReplyMessage[] replies;
         public long tokens, input, output, cached;
         public bool metered, attempted, partial;
         public int budget;
@@ -110,6 +113,7 @@ namespace AgentDeck
     {
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
+        public bool allowDevelopment;
         public string started = DateTime.Now.ToString("o"), ended;
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();

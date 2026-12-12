@@ -8,7 +8,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace AgentDeck
 {
-    sealed class Scheduler
+    sealed partial class Scheduler
     {
         readonly Team team;
         readonly LocalProviders providers;
@@ -19,6 +19,7 @@ namespace AgentDeck
         readonly CancellationTokenSource stop;
         readonly string root;
         readonly Action checkpoint;
+        readonly Action<Step> archive;
         string source;
         DateTime next = DateTime.MinValue;
         CancellationToken Token { get { return stop.Token; } }
@@ -28,9 +29,10 @@ namespace AgentDeck
             properties = new { pass = new { type = "boolean" }, summary = new { type = "string" } }
         };
 
-        public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null)
+        public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null, Action<Step> archive = null)
         {
             this.checkpoint = checkpoint;
+            this.archive = archive;
             this.providers = providers;
             this.setup = setup;
             this.team = team;
@@ -80,6 +82,7 @@ namespace AgentDeck
                 lock (gate)
                 {
                     step.attempted = true;
+                    step.started = DateTime.Now.ToString("o");
                     step.status = "running";
                     step.detail = "连接 " + (a.provider == "codex" ? "Codex" : Provider.Find(a.provider).Name);
                     if (checkpoint != null) checkpoint();
@@ -107,11 +110,14 @@ namespace AgentDeck
                             if (checkpoint != null) checkpoint();
                             Json.Require(a.budget == 0 || previous + step.tokens < a.budget, a.name + " 达到本任务的 Token 预算");
                         }
-                    }, model => { lock (gate) step.model = model; }, Token, variables, step.phase == "inspect");
+                    }, model => { lock (gate) step.model = model; }, Token, variables,
+                    step.phase == "inspect" || step.phase == "consult", messages => {
+                        lock (gate) { step.replies = messages; step.replyVersion++; }
+                    });
                 lock (gate)
                 {
                     Json.Require(a.budget == 0 || step.metered, "已设置预算，但本轮未收到用量回报");
-                    step.result = Json.Clip(result);
+                    if (schema == null) step.result = Json.Clip(result);
                     step.status = "done";
                     step.detail = "已完成";
                 }
@@ -127,6 +133,14 @@ namespace AgentDeck
                     Log(a.name, step.detail);
                 }
                 throw;
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    step.ended = DateTime.Now.ToString("o");
+                    if (archive != null) archive(step);
+                }
             }
         }
 
@@ -156,7 +170,7 @@ namespace AgentDeck
             var s = Add(lead, "plan", run.path);
             var response = Call(s, "结合仓库和环境报告安排开发。选择至少一名合适的成员，能并行时分派给多名成员，每人至多一项。"
                 + "每项给出清晰的文件边界和验收要求，不要让不同成员编辑同一文件。每人独立从同一基线开始。"
-                + "\n环境报告\n" + run.steps.First().result + "\n可选成员\n"
+                + "\n环境报告\n" + run.steps.Last(x => x.phase == "environment").result + "\n可选成员\n"
                 + Json.Encode(workers.Select(w => new { w.id, w.name, rules = Json.Clip(w.rules, 800) })), schema);
             var assignments = Json.Read<Map>(response).Get("assignments") as System.Collections.IList;
             Json.Require(assignments != null && assignments.Count > 0 && assignments.Count <= workers.Length, "总管没有给出有效分工");
@@ -181,6 +195,7 @@ namespace AgentDeck
             {
                 string path = Path.Combine(root, "dev-" + (jobs.Count + 1));
                 var job = Add(worker, "develop", path);
+                lock (gate) job.assignment = plan[worker.id];
                 jobs.Add(job);
                 Git(source, "worktree", "add", "--detach", path, run.revision);
                 lock (gate) job.detail = "等待执行";
@@ -245,7 +260,9 @@ namespace AgentDeck
                     run.path = Path.Combine(root, "result");
                 }
                 Git(source, "worktree", "add", "-b", run.branch, run.path, sha);
-                if (!String.IsNullOrEmpty(run.reader))
+                if (run.reader == "@lead")
+                    RunLead(out status, out outcome);
+                else if (!String.IsNullOrEmpty(run.reader))
                 {
                     var reader = team.agents.Single(a => a.id == run.reader && a.enabled);
                     Phase("inspect", reader.name + " 正在只读分析项目");

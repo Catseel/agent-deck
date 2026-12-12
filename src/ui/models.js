@@ -230,7 +230,7 @@ function confirmSetup(reuse=false) {
 function projectPanel() {
   const {busy,project}=state
   return `<section class="panel box project-box"><div class="row"><h2>${icon('folder')}本地项目</h2>
-    ${button('project',project?'更换目录':'导入目录','folder',project?'':'primary',busy)}</div>
+    ${state.pinned?'<span class="ready">已绑定此项目</span>':button('project',project?'更换目录':'导入目录','folder',project?'':'primary',busy)}</div>
     <p class="repo-name">${esc(project || '尚未导入项目')}</p>
     <small>保存后自动检查项目环境。只在本机读取目录和依赖清单，不会自动调用模型、联网或安装软件。</small>
     </section>`
@@ -262,15 +262,19 @@ function canRun(agents) {
 
 function refreshLaunch() {
   const form=$('launch'), id=form.elements.reader.value
-  const agents=state.team.agents.filter(a=>a.enabled && (!id || a.id===id))
+  const lead=id==='@lead'
+  $('lead-opt').hidden=!lead
+  if (!lead) form.elements.allowDevelopment.checked=false
+  const canWrite=lead && form.elements.allowDevelopment.checked
+  const agents=state.team.agents.filter(a=>a.enabled && (lead ? canWrite || ['manager','developer'].includes(a.role) : !id || a.id===id))
   const providers=sources().filter(p=>p.id!=='codex' && agents.some(a=>a.provider===p.id))
-  const missing=providers.filter(p=>!p.configured)
+  const missing=providers.filter(p=>!p.configured && (!lead || agents.some(a=>a.role==='manager' && a.provider===p.id)))
   const remote=providers.filter(p=>p.id!=='local')
-  const ready=canRun(agents)
+  const ready=canRun(lead?agents.filter(a=>a.role==='manager'):agents)
   const route=remote.length?'任务和代码上下文可能发送到 '+remote.map(p=>p.name).join('、')+'。':
     agents.every(a=>a.provider==='local')?'团队使用本地模型，Codex CLI 提供工具和沙箱。':
     '由本机 Codex CLI 调度，按成员配置使用模型。'
-  $('routing').textContent=route+(id?'本次只读分析，不写入项目。':'最多 '+state.team.parallel+' 名开发成员并行，结果保留在独立工作树。')
+  $('routing').textContent=route+(lead?canWrite?'主控可选择进入独立工作树开发与双重审核。':'主控可直接答复，或请成员只读分析后汇总。':id?'本次只读分析，不写入项目。':'最多 '+state.team.parallel+' 名开发成员并行，结果保留在独立工作树。')
   $('launch-ready').textContent=!ready?(state.env.error||'正在检查本机环境…'):missing.length?
     '请先在模型中心配置 '+missing.map(p=>p.name).join('、'):state.busy?'当前任务结束后可启动新任务。':''
   if(!agents.length) $('launch-ready').textContent='请选择可用成员。'
@@ -281,19 +285,22 @@ function refreshLaunch() {
 function newTask(draft=savedDraft, reader='', draftId='') {
   if(!state.project) return projectEditor(true,draft,reader)
   const people=state.team.agents.filter(a=>a.enabled)
-  const missingReader=reader && !people.some(a=>a.id===reader)
-  modal(draftId?'编辑草稿':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${button('switch','更换目录',null,'quiet',state.busy)}</div>
+  const missingReader=reader && reader!=='@lead' && !people.some(a=>a.id===reader)
+  modal(draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
     <p class="repo-name">${esc(state.project)}</p><small id="repo-result">正在验证项目目录…</small></div>
     <div class="launch-status"><small id="launch-scan">${esc(scanSummary())}</small>${button('nav:settings','环境详情','arrow','quiet')}</div>
     <input type="hidden" name="repo" value="${esc(state.project)}"><input type="hidden" name="id" value="${esc(draftId)}">
     <label>协作方式<select name="reader"><option value="">团队开发 · 分工、集成与双重审核</option>
+      <option value="@lead" ${reader==='@lead'?'selected':''}>交给主控 · 直接答复或按需分工</option>
       ${missingReader?'<option value="_inactive" disabled selected>原成员已停用或删除，请重新选择</option>':''}
       ${people.map(a=>`<option value="${a.id}" ${reader===a.id?'selected':''}>只读分析 · ${esc(a.name)}</option>`).join('')}</select></label>
+    <div id="lead-opt" hidden><label class="inline"><input type="checkbox" name="allowDevelopment">允许主控在独立工作树开发（仅本次）</label></div>
     <label>任务与验收要求<textarea name="task" required maxlength="16000" rows="5" placeholder="描述要解决的问题、允许改动的范围和验证方式…">${esc(draft)}</textarea></label>
     <small id="launch-ready" class="invalid"></small><div class="notice" id="routing"></div>`,
     button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>启动任务</button>', 'launch')
   const result=$('repo-result'), expected=state.project
   $('launch').elements.reader.onchange=refreshLaunch
+  $('launch').elements.allowDevelopment.onchange=refreshLaunch
   refreshLaunch()
   api('verify').then(({repo})=>{
     if (!result.isConnected) return

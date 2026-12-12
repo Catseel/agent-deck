@@ -16,16 +16,14 @@ namespace AgentDeck
         {
             try
             {
+                var profile = DesktopProfile.Resolve(args, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                 bool first;
-                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\AgentDeck.Studio.Show", out first))
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, profile.EventName, out first))
                 {
                     if (!first) { show.Set(); return; }
-                    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    string home = Path.Combine(local, "AgentDeckStudio");
-                    Directory.CreateDirectory(home);
-                    var loader = PrepareRuntime(home);
-                    string project = args.Length == 2 && args[0] == "--project" ? args[1] : "";
-                    Run(home, loader, project, show);
+                    Directory.CreateDirectory(profile.Home);
+                    var loader = PrepareRuntime(profile.Home);
+                    Run(profile, loader, show);
                 }
             }
             catch (Exception error)
@@ -75,21 +73,25 @@ namespace AgentDeck
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static void Run(string home, string loader, string project, EventWaitHandle show)
+        static void Run(DesktopProfile profile, string loader, EventWaitHandle show)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var host = new ConsoleHost(home, project))
-            using (var window = new DesktopWindow(host, home, loader))
-            using (var timer = new System.Windows.Forms.Timer { Interval = 400 })
+            using (var host = new ConsoleHost(profile.Home, profile.Project))
             {
-                timer.Tick += (s, e) => {
-                    if (!show.WaitOne(0)) return;
-                    if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
-                    window.Activate();
-                };
-                timer.Start();
-                Application.Run(window);
+                if (profile.Project.Length > 0) host.PinProject(profile.Project);
+                using (var window = new DesktopWindow(host, profile.Home, loader))
+                using (var timer = new System.Windows.Forms.Timer { Interval = 400 })
+                {
+                    if (profile.Project.Length > 0) window.Text = "Agent Deck · " + profile.Name;
+                    timer.Tick += (s, e) => {
+                        if (!show.WaitOne(0)) return;
+                        if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+                        window.Activate();
+                    };
+                    timer.Start();
+                    Application.Run(window);
+                }
             }
         }
     }

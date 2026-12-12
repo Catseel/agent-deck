@@ -17,7 +17,7 @@ namespace AgentDeck
     }
 
     // One ephemeral thread per phase. Usage totals are cumulative within that thread.
-    sealed class Codex : IDisposable
+    sealed partial class Codex : IDisposable
     {
         readonly Process process;
         readonly StreamWriter writer;
@@ -130,7 +130,8 @@ namespace AgentDeck
         }
 
         public static string Execute(string cwd, Agent a, ProviderConfig provider, string prompt, object schema, int minutes,
-            Action<string> activity, Action<Map> usage, Action<string> model, CancellationToken stop, IDictionary<string,string> variables = null, bool readOnly = false)
+            Action<string> activity, Action<Map> usage, Action<string> model, CancellationToken stop, IDictionary<string,string> variables = null,
+            bool readOnly = false, Action<ReplyMessage[]> replies = null)
         {
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop))
             {
@@ -156,13 +157,23 @@ namespace AgentDeck
                             "Codex 未采用指定的模型服务，已停止任务");
                         string threadId = started.Child("thread").Str("id");
                         model(started.Str("model"));
-                        string answer = null, failure = null;
-                        bool done = false;
+                        // Some CLI versions deliver notifications before turn/start returns its id.
+                        // Avoid displaying a different turn or counting its usage while binding.
+                        var early = new List<Map>();
+                        var response = rpc.Request("turn/start", new {
+                            threadId, input = new[] { new { type = "text", text = prompt } }, outputSchema = schema
+                        }, msg => {
+                            if (msg.Child("params").Str("threadId") != threadId) return;
+                            Json.Require(early.Count < 4096, "Codex 启动通知过多，无法确认回复所属轮次");
+                            early.Add(msg);
+                        });
+                        var stream = new ReplyStream(threadId, response.Child("turn").Str("id"), schema != null, replies);
                         Action<Map> events = msg => {
                             var p = msg.Child("params");
-                            if (p.Str("threadId") != threadId) return;
+                            if (!stream.Matches(p)) return;
                             var item = p.Child("item");
-                            switch (msg.Str("method"))
+                            string method = msg.Str("method");
+                            switch (method)
                             {
                                 case "thread/tokenUsage/updated":
                                     if (relay == null) usage(p.Child("tokenUsage").Child("total"));
@@ -180,29 +191,18 @@ namespace AgentDeck
                                         case "agentMessage": activity("整理结果"); break;
                                     }
                                     break;
-                                case "item/completed":
-                                    if (item.Str("type") == "agentMessage")
-                                    {
-                                        if (item.Str("phase") == "commentary") activity(Json.Clip(item.Str("text"), 180));
-                                        else if (item.Str("phase") == "" || item.Str("phase") == "final_answer") answer = item.Str("text");
-                                    }
-                                    break;
-                                case "turn/completed":
-                                    var turn = p.Child("turn");
-                                    if (turn.Str("status") != "completed")
-                                        failure = turn.Str("status") + " · " + turn.Child("error").Str("message");
-                                    done = true;
-                                    break;
                             }
+                            stream.Accept(method, p);
                         };
-                        rpc.Request("turn/start", new {
-                            threadId, input = new[] { new { type = "text", text = prompt } }, outputSchema = schema
-                        }, events);
-                        while (!done) events(rpc.Next());
+                        try
+                        {
+                            foreach (var notification in early) events(notification);
+                            early.Clear();
+                            while (!stream.Ended) events(rpc.Next());
+                        }
+                        finally { stream.Flush(); }
                         if (relay != null && relay.Failure != null) throw new InvalidOperationException(relay.Failure);
-                        Json.Require(failure == null, "Codex 执行失败 · " + failure);
-                        Json.Require(!String.IsNullOrWhiteSpace(answer), "Codex 未返回最终消息");
-                        return answer;
+                        return stream.Result();
                     }
                 }
                 catch (Exception)

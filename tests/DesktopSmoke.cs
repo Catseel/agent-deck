@@ -159,11 +159,42 @@ class DesktopSmoke
         await Expect("state.usage.all.total.tokens===300 && state.usage.all.total.input===240 && state.usage.all.total.output===60 && state.usage.all.total.cached===24");
         await Expect("document.querySelector('.token-metrics b').textContent==='300' && document.querySelector('.token-table').innerText.includes('任务总管')");
         await Capture("desktop-usage-sample");
+        await Click("profile-usage");
+        await Expect("dialog.open && document.querySelector('#meter-result b').textContent==='300'");
+        await Click("cancel");
         await Click("nav:history");
         await Eval("document.querySelector('.record').click()");
         await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===6");
         await Capture("desktop-run-sample");
         Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, six phases, 300 tokens, result report");
+        await Click("reply:2");
+        await Expect("dialog.open && document.querySelectorAll('#reply-form .progress p').length===1 && document.querySelector('.answer p').textContent.includes('offline fixture dev-')");
+        await Expect("dialog.innerText.includes('离线验收') && dialog.innerText.includes('本次分工') && !dialog.textContent.includes('wrong turn')");
+        await Click("reply-sync");
+        await Expect("!document.querySelector('#reply-form').loading && document.querySelectorAll('.answer').length===1");
+        await Click("cancel");
+        await Click("lead");
+        await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
+        await Expect("document.querySelector('#launch').elements.reader.value==='@lead' && !document.querySelector('#launch').elements.allowDevelopment.checked");
+        await Eval("document.querySelector('#launch textarea').value='请分别检查空状态提示与接口异常响应，再给出修复建议。\\n离线验收 · LEAD_CONSULT'");
+        await Capture("desktop-lead-sample");
+        await Eval("document.querySelector('#launch-button').click()");
+        await Expect("!dialog.open && !state.busy && state.history.length===2 && state.current.status==='done' && state.current.steps.map(s=>s.phase).join(',')==='route,consult,consult,synthesis'");
+        await Expect("document.querySelector('.latest-reply p').textContent.includes('前端与接口已完成只读核对')");
+        await Capture("desktop-summary-sample");
+        await Eval("document.querySelector('.record').click()");
+        await Expect("selected && selected.reader==='@lead' && document.querySelectorAll('.report .step-link').length===4");
+        await Click("reply:3");
+        await Expect("dialog.open && document.querySelector('.answer p').textContent.includes('前端与接口已完成只读核对') && document.querySelectorAll('#reply-form .progress p').length===1");
+        await Eval("document.querySelector('#reply-form .progress').open=true");
+        await Capture("desktop-reply-sample");
+        await Click("cancel");
+        await Click("reply:1");
+        await Expect("dialog.open && document.querySelector('#reply-form .assignment') && document.querySelector('#reply-form .answer')");
+        await Capture("desktop-child-sample");
+        await Click("cancel");
+        await Expect("state.usage.all.total.tokens===500 && !state.current.allowDevelopment");
+        Console.WriteLine("PASS history body, original question, deduplication, lead consult, worker and final replies, unchanged usage on read");
     }
 
     [STAThread]
