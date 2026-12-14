@@ -1,8 +1,9 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Project,
     [string]$Name,
-    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AgentDeck.exe')
+    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AgentDeck.exe'),
+    [string]$ProjectApp
 )
 $ErrorActionPreference = 'Stop'
 $app = Get-Item -LiteralPath $Exe
@@ -18,28 +19,58 @@ if (!$Name -or $Name.Length -gt 80 -or $Name.IndexOfAny([IO.Path]::GetInvalidFil
     throw 'Choose a valid shortcut name of 1 to 80 characters.'
 }
 $dir = Join-Path $app.DirectoryName 'shortcuts'
-$destination = Join-Path $dir ("Agent Deck - " + $Name + ".lnk")
+$fileName = "Agent Deck - " + $Name + ".lnk"
+$destination = Join-Path $dir $fileName
 $arguments = '--project "' + $path + '" --name "' + $Name + '"'
 if ($arguments.Length -gt 255 -or $destination.Length -ge 260) { throw 'Path or shortcut name is too long.' }
-[IO.Directory]::CreateDirectory($dir) | Out-Null
-if ((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    throw 'The shortcuts directory must not be a link.'
+function Initialize-DeckLinkDirectory([string]$FolderPath) {
+    [IO.Directory]::CreateDirectory($FolderPath) | Out-Null
+    if ((Get-Item -LiteralPath $FolderPath).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "The shortcuts directory must not be a link: $FolderPath"
+    }
 }
 $shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut($destination)
-if (Test-Path -LiteralPath $destination) {
-    if ($link.TargetPath -ne $app.FullName -or $link.Arguments -ne $arguments) {
-        throw "A different shortcut exists. Choose another name: $destination"
+function Set-DeckLink([string]$LinkPath, [IO.FileInfo]$Target, [string]$Options, [string]$Label, [switch]$ReplaceDeck) {
+    $exists = Test-Path -LiteralPath $LinkPath
+    if ($exists -and ((Get-Item -LiteralPath $LinkPath).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing to update a redirected link: $LinkPath"
     }
-} else {
-    $link.TargetPath = $app.FullName
-    $link.Arguments = $arguments
-    $link.WorkingDirectory = $app.DirectoryName
-    $link.Description = "Agent Deck - " + $Name
+    $link = $shell.CreateShortcut($LinkPath)
+    if ($exists) {
+        if ($link.TargetPath -eq $Target.FullName -and $link.Arguments -ceq $Options -and
+            $link.WorkingDirectory -eq $Target.DirectoryName) { return }
+        # Migrate only a stock Agent Deck link after verifying the alternate entry.
+        if (!$ReplaceDeck -or $link.TargetPath -ne $app.FullName -or $link.Arguments -cne $arguments -or
+            $link.WorkingDirectory -ne $app.DirectoryName -or $link.Description -cne "Agent Deck - $Name" -or
+            $link.Hotkey -or $link.WindowStyle -ne 1 -or $link.IconLocation -notin @('',',0')) {
+            throw "A different shortcut exists. Choose another name: $LinkPath"
+        }
+    }
+    $link.TargetPath = $Target.FullName
+    $link.Arguments = $Options
+    $link.WorkingDirectory = $Target.DirectoryName
+    $link.Description = $Label
     $link.Save()
+    $saved = $shell.CreateShortcut($LinkPath)
+    if ($saved.TargetPath -ne $Target.FullName -or $saved.Arguments -cne $Options -or
+        $saved.WorkingDirectory -ne $Target.DirectoryName) {
+        throw "Failed to verify shortcut: $LinkPath"
+    }
 }
-$saved = $shell.CreateShortcut($destination)
-if ($saved.TargetPath -ne $app.FullName -or $saved.Arguments -cne $arguments) {
-    throw "Failed to verify shortcut: $destination"
+Initialize-DeckLinkDirectory $dir
+if ($PSBoundParameters.ContainsKey('ProjectApp')) {
+    $native = Get-Item -LiteralPath $ProjectApp
+    if ($native -isnot [IO.FileInfo] -or $native.Extension -ne '.exe' -or $native.FullName -eq $app.FullName) {
+        throw 'Select a separate project executable.'
+    }
+    $alternate = Join-Path $dir '通用版'
+    $deckLink = Join-Path $alternate $fileName
+    if ($deckLink.Length -ge 260) { throw 'Shortcut path is too long.' }
+    Initialize-DeckLinkDirectory $alternate
+    Set-DeckLink $deckLink $app $arguments "Agent Deck - $Name"
+    # Native apps own their startup arguments and data directories.
+    Set-DeckLink $destination $native '' "$Name · $($native.BaseName)" -ReplaceDeck
+} else {
+    Set-DeckLink $destination $app $arguments "Agent Deck - $Name"
 }
 Get-Item -LiteralPath $destination
