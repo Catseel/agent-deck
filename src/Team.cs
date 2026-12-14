@@ -101,6 +101,13 @@ namespace AgentDeck
         public long tokens, input, output, cached;
         public bool metered, attempted, partial;
         public int budget;
+
+        internal Step ForPolling()
+        {
+            var summary = (Step)MemberwiseClone();
+            summary.result = "";
+            return summary;
+        }
     }
 
     public class Entry
@@ -113,11 +120,18 @@ namespace AgentDeck
     {
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
-        public bool allowDevelopment;
+        public bool allowDevelopment, lowMemory;
         public string started = DateTime.Now.ToString("o"), ended;
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();
         public long Tokens { get { return steps.Sum(s => s.tokens); } }
+        internal Run ForPolling()
+        {
+            var snapshot = (Run)MemberwiseClone();
+            snapshot.steps = steps.Select(s => s.ForPolling()).ToList();
+            snapshot.log = log.Take(40).ToList();
+            return snapshot;
+        }
         public object Brief()
         {
             return new { id, repo, reader, task = Json.Clip(task, 160), path, started, ended, status, Tokens };

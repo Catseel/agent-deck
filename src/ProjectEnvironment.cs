@@ -173,13 +173,15 @@ namespace AgentDeck
                 "当前仅支持有 pnpm 锁文件的前端项目");
         }
 
-        public void Initialize(Team team, LocalProviders providers, CancellationToken token)
+        public void Initialize(Team team, LocalProviders providers, CancellationToken token, bool lowMemory = false)
         {
             string checkout = Path.Combine(directory, "src-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             string source = null;
             bool created = false;
+            MemorySlot slot = null;
             try
             {
+                slot = MemorySlot.Enter(lowMemory, token, () => Progress("节省内存 · 正在等待其他窗口完成任务，可随时停止排队"));
                 var baseline = Workspace.Prepare(repo, checkout + "-snapshot", token, Progress);
                 source = baseline.Repository;
                 State.revision = baseline.Revision;
@@ -220,6 +222,7 @@ namespace AgentDeck
             }
             finally
             {
+                if (slot != null) slot.Dispose();
                 if (created)
                 {
                     try { Processes.Git(source, CancellationToken.None, "worktree", "remove", checkout); }

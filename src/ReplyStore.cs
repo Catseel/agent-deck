@@ -20,9 +20,13 @@ namespace AgentDeck
 
         public void Archive(Run run, Step step)
         {
-            if (step.replies == null || step.replies.Length == 0) return;
+            var rows = step.replies;
+            if (rows == null || rows.Length == 0) return;
             Directory.CreateDirectory(directory);
-            Json.Save(FileName(run, run.steps.IndexOf(step)), step.replies);
+            Json.Save(FileName(run, run.steps.IndexOf(step)), rows);
+            // The scheduler holds the same lock as Read. Only release the final snapshot
+            // after the file is in place, so a failed save still leaves a readable reply.
+            step.replies = null;
         }
 
         public object Read(Run run, int index)

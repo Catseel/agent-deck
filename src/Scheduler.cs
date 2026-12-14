@@ -20,6 +20,8 @@ namespace AgentDeck
         readonly string root;
         readonly Action checkpoint;
         readonly Action<Step> archive;
+        readonly bool lowMemory;
+        int ParallelLimit { get { return lowMemory ? 1 : team.parallel; } }
         string source;
         DateTime next = DateTime.MinValue;
         CancellationToken Token { get { return stop.Token; } }
@@ -29,8 +31,10 @@ namespace AgentDeck
             properties = new { pass = new { type = "boolean" }, summary = new { type = "string" } }
         };
 
-        public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null, Action<Step> archive = null)
+        public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null, Action<Step> archive = null, bool lowMemory = false)
         {
+            this.lowMemory = lowMemory;
+            run.lowMemory = lowMemory;
             this.checkpoint = checkpoint;
             this.archive = archive;
             this.providers = providers;
@@ -205,7 +209,7 @@ namespace AgentDeck
             Exception failure = null;
             try
             {
-                Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = team.parallel, CancellationToken = Token }, job => {
+                Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = ParallelLimit, CancellationToken = Token }, job => {
                     try
                     {
                         if (variables != null)
@@ -246,8 +250,11 @@ namespace AgentDeck
         public void Execute()
         {
             string status = "failed", outcome;
+            MemorySlot slot = null;
             try
             {
+                slot = MemorySlot.Enter(lowMemory, Token, () => Phase("waiting", "节省内存 · 正在等待其他窗口完成任务，可随时停止排队"));
+                if (lowMemory) Log("调度器", "节省内存 · 本次开发和只读分工均按顺序执行");
                 Phase("prepare", "检查项目与任务基线");
                 var baseline = Workspace.Prepare(run.repo, Path.Combine(root, "snapshot"), Token, text => Log("调度器", text));
                 source = baseline.Repository;
@@ -275,6 +282,7 @@ namespace AgentDeck
             }
             catch (OperationCanceledException) { status = "stopped"; outcome = "任务已停止，已有工作区保留。"; }
             catch (Exception ex) { status = "failed"; outcome = Json.Clip(ex.Message, 1800); }
+            finally { if (slot != null) slot.Dispose(); }
             lock (gate)
             {
                 run.status = status;

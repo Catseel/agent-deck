@@ -18,12 +18,39 @@ namespace AgentDeck
         readonly object gate = new object();
         readonly string home, config, history;
         readonly CancellationTokenSource shutdown = new CancellationTokenSource();
-        readonly List<Run> records = new List<Run>();
+        // The board keeps only summaries. Reopen older reports on demand, except
+        // when a failed write left the in-memory version as the only usable copy.
+        sealed class HistoryRecord
+        {
+            public readonly string Id;
+            public readonly object Brief;
+            readonly string file;
+            readonly Run fallback;
+
+            public HistoryRecord(Run run, string file)
+            {
+                Id = run.id;
+                Brief = run.Brief();
+                this.file = file;
+                if (file == null || run.steps.Any(s => s.replies != null)) fallback = run;
+            }
+
+            public Run Read()
+            {
+                if (fallback != null) return fallback;
+                var run = Json.Read<Run>(File.ReadAllText(file));
+                Json.Require(run != null && run.id == Id, "任务记录已发生变化，请重新打开");
+                return run;
+            }
+        }
+        readonly List<HistoryRecord> records = new List<HistoryRecord>();
         readonly List<Draft> drafts = new List<Draft>();
         readonly string draftFile;
         readonly UsageLedger ledger;
         readonly ReplyStore replies;
-        ProjectConversations conversations = new ProjectConversations();
+        readonly MemoryPolicy memory;
+        public bool LowMemory { get { lock (gate) return memory.Low; } }
+        ProjectConversations conversations;
         string pinned;
         ProjectScan scan;
         string scanError;
@@ -47,6 +74,8 @@ namespace AgentDeck
             config = Path.Combine(home, "team.json");
             history = Path.Combine(home, "history");
             Directory.CreateDirectory(history);
+            memory = new MemoryPolicy(home, message => warning = message);
+            conversations = new ProjectConversations(memory.Low);
             replies = new ReplyStore(home);
             ledger = new UsageLedger(home, message => warning = message);
             draftFile = Path.Combine(home, "drafts.json");
@@ -55,10 +84,14 @@ namespace AgentDeck
             team.Validate();
             foreach (var path in Directory.GetFiles(history, "*.json").OrderByDescending(x => x).Take(30))
             {
-                try { records.Add(Json.Read<Run>(File.ReadAllText(path))); }
+                try
+                {
+                    var record = Json.Read<Run>(File.ReadAllText(path));
+                    records.Add(new HistoryRecord(record, path));
+                    if (current == null) current = record;
+                }
                 catch (Exception ex) { warning = "部分历史无法读取 · " + ex.Message; }
             }
-            current = records.FirstOrDefault();
             projectFile = Path.Combine(home, "project.json");
             project = File.Exists(projectFile) ? Json.Read<Map>(File.ReadAllText(projectFile)).Str("repo") :
                 (current == null ? "" : current.repo);
@@ -162,7 +195,7 @@ namespace AgentDeck
             setup.Checkpoint = () => { if (!reuse) ledger.Setup(id, project, a, setup.State); };
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             job = Task.Run(() => {
-                try { setup.Initialize(team, providers, stop.Token); }
+                try { setup.Initialize(team, providers, stop.Token, memory.Low); }
                 finally { lock (gate) { setup.Checkpoint(); stop.Dispose(); stop = null; } }
             });
         }
@@ -189,16 +222,17 @@ namespace AgentDeck
                 () => ledger.TaskRun(current), step => {
                     try { replies.Archive(current, step); }
                     catch (Exception ex) { warning = "阶段对话保存失败 · " + ex.Message; }
-                });
+                }, memory.Low);
             job = Task.Run(() => {
                 scheduler.Execute();
                 lock (gate)
                 {
                     ledger.TaskRun(current);
-                    records.Insert(0, current);
+                    string file = Path.Combine(history, current.id + ".json");
+                    try { Json.Save(file, current); }
+                    catch (Exception ex) { file = null; warning = "记录保存失败 · " + ex.Message; }
+                    records.Insert(0, new HistoryRecord(current, file));
                     if (records.Count > 30) records.RemoveAt(30);
-                    try { Json.Save(Path.Combine(history, current.id + ".json"), current); }
-                    catch (Exception ex) { warning = "记录保存失败 · " + ex.Message; }
                     stop.Dispose();
                     stop = null;
                 }
@@ -246,7 +280,7 @@ namespace AgentDeck
                         Json.Require(!Busy, "任务执行期间不可切换默认项目");
                         Json.Require(pinned == null || String.Equals(pinned, path, StringComparison.OrdinalIgnoreCase),
                             "此窗口已绑定项目，请通过其他项目入口或主程序打开");
-                        conversations = new ProjectConversations();
+                        conversations = new ProjectConversations(memory.Low);
                         Json.Save(projectFile, new { repo = path });
                         project = path;
                         setup = new ProjectEnvironment(home, project, gate);
@@ -287,9 +321,15 @@ namespace AgentDeck
                 switch (route)
                 {
                     case "/state":
-                        return Json.Encode(new { team, env, current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
+                        var compact = memory.Low && current != null && Object.Equals(Json.Read<Map>(body).Get("compact"), true);
+                        return Json.Encode(new { team, env, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
                             pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, task = Json.Clip(d.task, 160) }),
-                            usage = ledger.Summary(project), history = records.Select(r => r.Brief()) });
+                            performance = memory.Snapshot(team.parallel), usage = ledger.Summary(project), history = records.Select(r => r.Brief) });
+                    case "/performance":
+                        Json.Require(!Busy, "任务或初始化完成后才能更改内存模式");
+                        memory.Save(Json.Read<Map>(body).Str("mode"));
+                        conversations = new ProjectConversations(memory.Low);
+                        break;
                     case "/profile-usage":
                         Json.Require(pinned == null, "请在默认窗口汇总各工作区用量");
                         return Json.Encode(ledger.AllProfiles());
@@ -304,11 +344,12 @@ namespace AgentDeck
                         return Json.Encode(drafts.Single(d => d.id == draftId));
                     case "/history":
                         var id = Json.Read<Map>(body).Str("id");
-                        return Json.Encode(records.Single(r => r.id == id));
+                        return Json.Encode(records.Single(r => r.Id == id).Read());
                     case "/replies":
                         var query = Json.Read<Map>(body);
                         var runId = query.Str("id");
-                        var item = current != null && current.id == runId ? current : records.FirstOrDefault(r => r.id == runId);
+                        var saved = records.FirstOrDefault(r => r.Id == runId);
+                        var item = current != null && current.id == runId ? current : saved == null ? null : saved.Read();
                         int index;
                         Json.Require(item != null && (pinned == null || item.repo == pinned), "任务不存在或已切换项目");
                         Json.Require(Int32.TryParse(Convert.ToString(query.Get("step")), out index), "无效的任务阶段");

@@ -15,7 +15,9 @@ function sessionEntry() {
     <small>${state.project?'查看当前项目及其 Git 工作树的 Codex 记录':'选择本地项目后可查看 Codex 记录'}</small></div>
     ${button('conversations','查看会话','arrow','',!state.project)}</section>`
 }
+function stageName(run,key) { return key==='develop' && run.lowMemory?'顺序开发':stages[key] }
 function stageList(run) {
+  if(run.stage==='waiting') return run.status==='running'?'<small>其他节省内存窗口完成后会自动开始。停止任务即可退出排队。</small>':''
   const names=['prepare']
   if(run.reader==='@lead') names.push('route')
   if(!run.reader || run.steps.some(s=>s.phase==='environment') || run.stage==='environment')
@@ -23,7 +25,7 @@ function stageList(run) {
   else if(run.reader!=='@lead') names.push('inspect')
   else if(run.steps.some(s=>s.phase==='consult') || run.stage==='consult') names.push('consult','synthesis')
   const active=names.indexOf(run.stage)
-  return names.map((k,i)=>`<span class="${i<active||run.status==='done'?'complete':i===active?'active':''}">${stages[k]}</span>`).join('')
+  return names.map((k,i)=>`<span class="${i<active||run.status==='done'?'complete':i===active?'active':''}">${stageName(run,k)}</span>`).join('')
 }
 function stepMeta(s) {
   const tokens=s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${usage([s]).text}`:'暂未上报用量'
@@ -31,12 +33,12 @@ function stepMeta(s) {
 }
 function report(r) {
   return `<section class="panel report">
-    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)} · ${stages[r.stage]}</strong><small>${shortDate(r.started)} · ${elapsed(r)} · ${usage(r.steps).text} tokens</small></div>
+    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
     <p class="task">${esc(r.task)}</p>
     <div class="phases">${stageList(r)}</div>
     <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
-    ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stages[s.phase]}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
+    ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stageName(r,s.phase)}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
       ${stepMeta(s)}${s.assignment?`<p>分工　${esc(s.assignment)}</p>`:''}</details>
       ${button('reply:'+i,s.model==='本地校验'?'查看报告':'查看回复','chat','step-link')}</div>`).join('')}
   </section>`
@@ -78,7 +80,7 @@ function paintTranscript(form,html,follow=false) {
 function openStep(index) {
   const run=selected||state.current, step=run?.steps[index]
   if(!step) return
-  const form=readingPane('reply-form',avatar(step)+`<span class="truncate">${esc(step.name)} · ${stages[step.phase]}</span>`,
+  const form=readingPane('reply-form',avatar(step)+`<span class="truncate">${esc(step.name)} · ${stageName(run,step.phase)}</span>`,
     button('reply-sync','同步最新','refresh','quiet')+button('copy-reply','复制回复','copy','',true)+button('cancel','返回任务',null,'primary'))
   form.dataset.repo=state.project
   form.run=run
@@ -151,6 +153,10 @@ function openConversation(id) {
   async function loadPage(stack,auto=false) {
     clearTimeout(timer)
     if(latest.disabled || !visiblePane(form)) return
+    if(auto && document.hidden && state.performance.low) {
+      timer=setTimeout(()=>loadPage([],true),10000)
+      return
+    }
     newer.disabled=older.disabled=latest.disabled=true
     try {
       const page=await api('conversation',{repo:form.dataset.repo,id,cursor:stack.at(-1)||''})
@@ -162,8 +168,8 @@ function openConversation(id) {
       }
       const name=thread.source==='subAgent'?'子 Agent':'Codex'
       const turns=[...groups.values()].map(rows=>`<section class="turn">${transcript(rows,name,page.active && rows[0].turn===1 && !stack.length)}</section>`).join('')
-      const html=`<small class="reply-note">第 ${stack.length+1} 页 · 每页最多 12 轮 · 最新对话在前${page.active&&!stack.length?' · 自动同步中':''}</small>`+
-        (turns||'<p class="notice">这页没有可显示的公开正文。</p>')
+      const html=`<small class="reply-note">第 ${stack.length+1} 页 · 每页最多 ${Number(page.pageSize)||12} 轮 · 最新对话在前${page.active&&!stack.length?' · 自动同步中':''}</small>`+
+        (page.notice?`<p class="notice">${esc(page.notice)}</p>`:'')+(turns||'<p class="notice">这页没有可显示的公开正文。</p>')
       if(!auto || html!==previous) {
         if(auto) paintTranscript(form,html)
         else {
@@ -173,7 +179,7 @@ function openConversation(id) {
         }
         previous=html
       }
-      if(page.active && !stack.length) timer=setTimeout(()=>loadPage([],true),4000)
+      if(page.active && !stack.length) timer=setTimeout(()=>loadPage([],true),state.performance.low?10000:4000)
       cursors=stack
       next=page.nextCursor
       form.querySelector('[role=alert]')?.remove()

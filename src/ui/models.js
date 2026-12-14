@@ -21,6 +21,7 @@ function modelCenter() {
   return `<div class="panel source-summary"><div>${icon('models',21)}
     <strong>${list.filter(p=>p.configured).length} / ${list.length}</strong> 已配置</div>
     <span>${icon('reviewer',16)}密钥由当前 Windows 账户加密保存，不随团队导出</span></div>
+    ${state.performance.low?'<p class="notice">节省内存已开启。使用本地模型时，建议仅加载一个小型量化模型，缩短上下文，先用单成员只读任务测试。</p>':''}
     <div class="cards local-routes">${quick.map(modelCard).join('')}</div>
     <div class="cards sources">${list.filter(p=>!['local','codex'].includes(p.id)).map(modelCard).join('')}</div>
     <div class="panel next-step"><div class="grow"><h2>为团队分配模型</h2><small>可为全员切换默认模型，也可在成员设置中分别指定。实际派发任务需要本机 Codex CLI。</small></div>${button('nav:team','Agent 管理','arrow')}</div>`
@@ -274,7 +275,7 @@ function refreshLaunch() {
   const route=remote.length?'任务和代码上下文可能发送到 '+remote.map(p=>p.name).join('、')+'。':
     agents.every(a=>a.provider==='local')?'团队使用本地模型，Codex CLI 提供工具和沙箱。':
     '由本机 Codex CLI 调度，按成员配置使用模型。'
-  $('routing').textContent=route+(lead?canWrite?'主控可选择进入独立工作树开发与双重审核。':'主控可直接答复，或请成员只读分析后汇总。':id?'本次只读分析，不写入项目。':'最多 '+state.team.parallel+' 名开发成员并行，结果保留在独立工作树。')
+  $('routing').textContent=route+(state.performance.low?'节省内存已开启，成员逐个执行。':'')+(lead?canWrite?'主控可选择进入独立工作树开发与双重审核。':'主控可直接答复，或请成员只读分析后汇总。':id?'本次只读分析，不写入项目。':state.performance.low?'结果保留在独立工作树。':'最多 '+state.performance.parallel+' 名开发成员并行，结果保留在独立工作树。')
   $('launch-ready').textContent=!ready?(state.env.error||'正在检查本机环境…'):missing.length?
     '请先在模型中心配置 '+missing.map(p=>p.name).join('、'):state.busy?'当前任务结束后可启动新任务。':''
   if(!agents.length) $('launch-ready').textContent='请选择可用成员。'

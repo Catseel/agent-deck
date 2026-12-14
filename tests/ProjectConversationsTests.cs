@@ -39,6 +39,23 @@ namespace AgentDeck
             }};
         }
 
+        static object LargeTurn(int i)
+        {
+            var items = new List<object> {
+                new { type = "userMessage", content = new[] {
+                    new { type = "text", text = "<INSTRUCTIONS>" + Hidden + "</INSTRUCTIONS>\n问题" + i + new string('问', 16000) }
+                }},
+                new { type = "commandExecution", aggregatedOutput = Hidden }
+            };
+            for (int n = 0; n < 60; n++)
+                items.Add(new { type = "agentMessage", phase = "commentary", text = "进度" + n });
+            items.Add(new { type = "agentMessage", phase = "partial_answer", text = new string('中', 12000) });
+            // Place a surrogate pair across the compact answer boundary.
+            string reply = new string('答', 8192 - "…（已截断）".Length - 1) + "\U0001F680" + new string('文', 20000) + "结尾";
+            items.Add(new { type = "agentMessage", phase = "final_answer", text = reply });
+            return new { id = "T" + i, status = "completed", items };
+        }
+
         static void Send(object message) { Console.WriteLine(Json.Encode(message)); }
 
         static int Server()
@@ -75,6 +92,8 @@ namespace AgentDeck
                 }
                 else if (method == "thread/turns/list")
                 {
+                    int size = Mode.StartsWith("limited", StringComparison.Ordinal) ? 4 : 12;
+                    if (p.Str("sortDirection") != "desc" || p.Str("itemsView") != "full" || Convert.ToInt32(p.Get("limit")) != size) return 3;
                     if (Mode == "interrupt") Send(new { method = "account/updated", @params = new {} });
                     string message;
                     var invalid = new Dictionary<string, string> {
@@ -90,13 +109,14 @@ namespace AgentDeck
                         Send(new { id, error = new { code = -32600, message } });
                         continue;
                     }
-                    if (Mode == "legacy" || Mode == "mismatch" || Mode == "denied")
+                    if (Mode == "legacy" || Mode == "limitedLegacy" || Mode == "mismatch" || Mode == "denied")
                     {
                         Send(new { id, error = new { code = Mode == "denied" ? -32000 : -32601, message = Hidden } });
                         continue;
                     }
-                    if (p.Str("sortDirection") != "desc" || p.Str("itemsView") != "full" || Convert.ToInt32(p.Get("limit")) != 12) return 3;
                     if (p.Str("cursor") == Hidden) result = new { data = new[] { Turn(1) } };
+                    else if (Mode == "large" || Mode == "limitedLarge")
+                        result = new { data = Enumerable.Range(2, 4).Reverse().Select(LargeTurn).ToArray(), nextCursor = Hidden };
                     else result = new { data = new[] { Turn(3), Turn(2) }, nextCursor = Hidden };
                 }
                 else if (method == "thread/read")
@@ -128,6 +148,41 @@ namespace AgentDeck
             try { read(); }
             catch (InvalidOperationException ex) { Check(!ex.Message.Contains(Hidden), "Leaked error"); return; }
             throw new InvalidDataException("Unauthorized read succeeded");
+        }
+
+        static void TestCompact(string root, ProjectConversations normal, string normalId)
+        {
+            Mode = "large";
+            var full = Safe(normal.Read(root, normalId, null, None));
+            Check(Object.Equals(full.Get("pageSize"), 12) && Object.Equals(full.Get("notice"), "") &&
+                Rows(full, "messages").Last().Str("text").EndsWith("结尾"), "Normal mode clipped the original reply");
+
+            Mode = "limitedLarge";
+            var compact = new ProjectConversations(lowMemory: true);
+            string id = Rows(Safe(compact.List(root, None)), "threads")[0].Str("id");
+            Reject(() => compact.Read(root, normalId, null, None));
+            var page = Safe(compact.Read(root, id, null, None));
+            var messages = Rows(page, "messages");
+            Check(Object.Equals(page.Get("pageSize"), 4) && page.Str("notice").Contains("已截断"), "Missing compact page notice");
+            Check(messages.Length <= 4 * 34 && messages.Sum(m => m.Str("text").Length) <= 4 * 16384, "Unbounded compact output");
+            Check(messages.Count(m => m.Str("role") == "user" && m.Str("text").EndsWith("已截断）")) == 4, "Long user input");
+            Check(messages.Count(m => m.Str("phase") == "final_answer" && m.Str("text").EndsWith("答…（已截断）") &&
+                !m.Str("text").Any(Char.IsSurrogate)) == 4, "Split surrogate pair or lost final answer");
+            var last = Safe(compact.Read(root, id, page.Str("nextCursor"), None));
+            Check(Object.Equals(last.Get("notice"), "") && last.Get("nextCursor") == null &&
+                Rows(last, "messages").Last().Str("text") == "答复1", "Truncation affected the next page");
+
+            Mode = "limitedLegacy";
+            string cursor = "";
+            for (int i = 15; i > 0; i -= 4)
+            {
+                var result = Safe(compact.Read(root, id, cursor, None));
+                var expected = Enumerable.Range(0, Math.Min(4, i)).Select(k => "问题" + (i - k));
+                var prompts = Rows(result, "messages").Where(m => m.Str("role") == "user").Select(m => m.Str("text"));
+                cursor = result.Str("nextCursor");
+                Check(prompts.SequenceEqual(expected) && (cursor != "") == (i > 4), "Compact legacy page boundary");
+            }
+            Console.WriteLine("PASS 4-turn compact pages, bounded text and rows, Unicode, final answers, legacy cursors, full normal history");
         }
 
         static void Test()
@@ -193,6 +248,7 @@ namespace AgentDeck
             var old = Safe(client.Read(root, id, "", None));
             var tail = Safe(client.Read(root, id, old.Str("nextCursor"), None));
             Check(Rows(old, "messages").Length == 36 && Rows(tail, "messages").Length == 9 && tail.Get("nextCursor") == null, "Legacy pagination");
+            TestCompact(root, client, id);
             Mode = "";
             // A stale worktree registration must not grant access to another project at the same path.
             File.Move(Path.Combine(worker, ".git"), Path.Combine(worker, "fixture-marker"));

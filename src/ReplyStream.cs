@@ -17,7 +17,7 @@ namespace AgentDeck
     // snapshots are independent copies and never contain prompts, tools or reasoning.
     sealed class ReplyStream
     {
-        const int MaxRows = 128, MaxText = 128000, MaxMessage = 96000;
+        const int MaxRows = 128, MaxText = 128000, MaxMessage = 96000, MaxRaw = 1000000;
         readonly string thread, turn;
         readonly bool managed;
         readonly Action<ReplyMessage[]> publish;
@@ -25,15 +25,70 @@ namespace AgentDeck
         readonly Stopwatch throttle = new Stopwatch();
         string failure;
         bool dirty;
+        int rawLength;
         public bool Ended { get; private set; }
 
         sealed class Row
         {
             public string id, phase = "", at = DateTime.Now.ToString("o");
             public bool done, hidden, streamed, anonymous;
-            public readonly StringBuilder text = new StringBuilder();
+            // Only live deltas need a mutable buffer. Completed rows can share their
+            // immutable strings across snapshots without sharing ReplyMessage objects.
+            StringBuilder pending;
+            string value = "";
+            int leadingSpace;
+            public bool HasContent { get { return leadingSpace < Length; } }
+            public int Length { get { return pending == null ? value.Length : pending.Length; } }
+            public string Text { get { return pending == null ? value : pending.ToString(); } }
             public bool Candidate { get { return !hidden && (done || streamed) &&
-                (phase == "" || phase == "final_answer") && text.Length > 0; } }
+                (phase == "" || phase == "final_answer") && Length > 0; } }
+
+            // Inspect only the prefix before trimming the visible tail. Otherwise a
+            // long managed message could lose its opening brace and leak JSON.
+            char At(int i) { return pending == null ? value[i] : pending[i]; }
+            public bool IsCommentary()
+            {
+                if (phase != "commentary" || !HasContent) return false;
+                int i = leadingSpace;
+                return At(i) != '{' && At(i) != '[' &&
+                    !(i + 2 < Length && At(i) == '`' && At(i + 1) == '`' && At(i + 2) == '`');
+            }
+
+            void CountSpace(string chunk)
+            {
+                for (int i = 0; i < chunk.Length && Char.IsWhiteSpace(chunk[i]); i++) leadingSpace++;
+            }
+
+            public void Replace(string text)
+            {
+                pending = null;
+                value = text;
+                leadingSpace = 0;
+                CountSpace(text);
+            }
+
+            public void Append(string delta)
+            {
+                if (!HasContent) CountSpace(delta);
+                if (pending == null) { pending = new StringBuilder(value); value = ""; }
+                pending.Append(delta);
+            }
+
+            public void Seal()
+            {
+                if (pending != null) Replace(pending.ToString());
+            }
+
+            public string Snapshot(int limit) { return Tail(value, limit, pending); }
+        }
+
+        static string Tail(string text, int limit, StringBuilder pending = null)
+        {
+            int length = pending == null ? text.Length : pending.Length;
+            if (length <= limit) return pending == null ? text : pending.ToString();
+            int start = length - limit + 1;
+            if (start < length && Char.IsLowSurrogate(pending == null ? text[start] : pending[start])) start++;
+            return "…" + (pending == null ? text.Substring(start) : pending.ToString(start, length - start));
         }
 
         public ReplyStream(string threadId, string turnId, bool structured, Action<ReplyMessage[]> callback)
@@ -63,6 +118,7 @@ namespace AgentDeck
                     foreach (var item in items.OfType<Map>()) Item(item, "", true);
                 if (record.Str("status") != "completed")
                     failure = record.Str("status") + " · " + record.Child("error").Str("message");
+                foreach (var row in rows) row.Seal();
                 Ended = true;
                 dirty = true;
                 Flush();
@@ -86,7 +142,7 @@ namespace AgentDeck
         void Merge(string id, string phase, string text, bool delta, bool done)
         {
             if (id.Length > 256) return;
-            var row = id == "" ? null : rows.LastOrDefault(r => r.id == id);
+            var row = id == "" ? null : rows.FindLast(r => r.id == id);
             // Older CLI versions omit item ids on completion. Resolve the in-flight item
             // first, then match replays by text, preserving distinct explicit ids.
             if (row == null && (id == "" || done || delta))
@@ -95,7 +151,7 @@ namespace AgentDeck
                     (phase == "" || r.phase == "" || r.phase == phase));
                 if (row == null && done && text.Length > 0)
                     row = rows.LastOrDefault(r => (id == "" || r.anonymous) &&
-                        (phase == "" || r.phase == "" || r.phase == phase) && r.text.ToString() == text);
+                        (phase == "" || r.phase == "" || r.phase == phase) && r.Length == text.Length && r.Text == text);
                 if (row != null && id != "") { row.id = id; row.anonymous = false; }
             }
             if (row == null)
@@ -105,42 +161,45 @@ namespace AgentDeck
             }
             if (row.hidden || (row.done && !done)) return;
             if (phase != "") row.phase = phase;
+            int previous = row.Length;
             if (phase != "" && phase != "commentary" && phase != "partial_answer" && phase != "final_answer")
             {
                 row.hidden = true;
-                row.text.Clear();
+                row.Replace("");
             }
             else if (delta)
             {
+                Json.Require(text.Length <= MaxRaw - previous, "单条模型回复超过 100 万字符，无法完整处理");
                 row.streamed = true;
-                row.text.Append(text);
+                row.Append(text);
             }
-            else if (text.Length != 0 && (done || row.text.Length == 0))
+            else if (text.Length != 0 && (done || previous == 0))
             {
-                row.text.Clear();
-                row.text.Append(text);
+                Json.Require(text.Length <= MaxRaw, "单条模型回复超过 100 万字符，无法完整处理");
+                row.Replace(text);
             }
+            if (done) row.Seal();
             row.done |= done;
             dirty = true;
             // Keep raw final JSON intact for parsing. Fail explicitly instead of approving
             // a truncated verdict. A normal transcript has a separate smaller display cap.
-            Json.Require(row.text.Length <= 1000000, "单条模型回复超过 100 万字符，无法完整处理");
-            while (rows.Count > MaxRows || (rows.Count > 1 && rows.Sum(r => r.text.Length) > 1000000))
-                rows.RemoveAt(rows[0] == row ? 1 : 0);
+            rawLength += row.Length - previous;
+            while (rows.Count > MaxRows || rawLength > MaxRaw)
+            {
+                int index = rows[0] == row ? 1 : 0;
+                rawLength -= rows[index].Length;
+                rows.RemoveAt(index);
+            }
         }
 
         // Convert known protocol fields only; never show fragments of internal JSON.
-        string Visible(Row row)
+        string Visible(Row row, int limit)
         {
-            string body = row.text.ToString();
-            if (!managed) return body;
-            var trimmed = body.TrimStart();
-            if (row.phase == "commentary" && !trimmed.StartsWith("{") && !trimmed.StartsWith("[") &&
-                !trimmed.StartsWith("```")) return body;
+            if (!managed || row.IsCommentary()) return row.Snapshot(limit);
             if (!row.done && !Ended) return "";
             try
             {
-                var value = Json.Read<Map>(body);
+                var value = Json.Read<Map>(row.Text);
                 var report = new List<string>();
                 string summary = value.Str("summary");
                 if (!String.IsNullOrWhiteSpace(summary)) report.Add(summary.Trim());
@@ -154,7 +213,7 @@ namespace AgentDeck
                             report.Add("• " + target + "　" + job.Str("task"));
                     }
                 }
-                return String.Join("\n\n", report);
+                return Tail(String.Join("\n\n", report), limit);
             }
             catch (ArgumentException) { return ""; }
             catch (InvalidOperationException) { return ""; }
@@ -168,16 +227,10 @@ namespace AgentDeck
             for (int i = rows.Count - 1; i >= 0 && remaining > 0; --i)
             {
                 var r = rows[i];
-                if (r.hidden || r.text.Length == 0) continue;
-                var body = Visible(r);
-                if (String.IsNullOrWhiteSpace(body)) continue;
+                if (r.hidden || !r.HasContent) continue;
                 int limit = Math.Min(remaining, MaxMessage);
-                if (body.Length > limit)
-                {
-                    int start = body.Length - limit + 1;
-                    if (start < body.Length && Char.IsLowSurrogate(body[start])) start++;
-                    body = "…" + body.Substring(start);
-                }
+                var body = Visible(r, limit);
+                if (String.IsNullOrWhiteSpace(body)) continue;
                 var phase = r.phase == "commentary" ? "commentary" :
                     (r.Candidate && Ended && failure == null ? "final_answer" : "partial_answer");
                 result.Add(new ReplyMessage { id = r.id, phase = phase, text = body, at = r.at });
@@ -195,8 +248,8 @@ namespace AgentDeck
             Json.Require(failure == null, "Codex 执行失败 · " + failure);
             var answer = rows.LastOrDefault(r => r.Candidate && r.phase == "final_answer") ??
                 rows.LastOrDefault(r => r.Candidate);
-            Json.Require(answer != null && !String.IsNullOrWhiteSpace(answer.text.ToString()), "Codex 未返回最终消息");
-            return answer.text.ToString();
+            Json.Require(answer != null && answer.HasContent, "Codex 未返回最终消息");
+            return answer.Text;
         }
     }
 }

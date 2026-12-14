@@ -67,7 +67,7 @@ namespace AgentDeck
             Exception failure = null;
             try
             {
-                Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, team.parallel), CancellationToken = Token }, job => {
+                Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, ParallelLimit), CancellationToken = Token }, job => {
                     try { Call(job, "请按以下分工只读分析并给出结论和依据，不得写入文件。\n" + job.assignment, null); }
                     catch (Exception ex)
                     {

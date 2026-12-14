@@ -8,7 +8,7 @@ sessionStorage.deck = key
 history.replaceState(null, '', '/')
 let state, selected = null, view = 'dashboard', timer, flashTimer, offline = false
 const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化'}
-const stages = {prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
+const stages = {waiting:'等待其他窗口',prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
 const statuses = {running:'执行中', done:'已完成', failed:'失败', blocked:'未通过', stopped:'已停止', queued:'等待中', idle:'待命', off:'已停用'}
 const pages = {dashboard:'总览', team:'Agent 管理', models:'模型中心', history:'任务管理', settings:'配置与迁移', usage:'Token 用量'}
 const paths = {
@@ -78,6 +78,9 @@ function elapsed(run) {
   const seconds = Math.floor(((run.ended ? Date.parse(run.ended) : Date.now()) - Date.parse(run.started))/1000)
   return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60].map(x => String(x).padStart(2,'0')).join(':')
 }
+function duration(run) {
+  return run.status==='running' ? `<time data-running>${elapsed(run)}</time>` : elapsed(run)
+}
 function recent(a) {
   return state.current?.repo===state.project ? state.current.steps.filter(s => s.id === a.id) : []
 }
@@ -106,7 +109,7 @@ function graph() {
   return `<section class="panel"><div class="panelhead"><h2>${icon('flow')}协作流程</h2>${button('nav:team','管理成员','settings','quiet')}</div>
     <div class="graph">${['environment','manager','developer','reviewer'].map((role,i)=>{
       const members = enabled.filter(a=>a.role===role)
-      return `<div class="column"><div class="colname"><span>0${i+1}</span>${['环境检查','任务分配','并行开发','独立审核'][i]}</div>
+      return `<div class="column"><div class="colname"><span>0${i+1}</span>${['环境检查','任务分配',state.performance.low?'顺序开发':'并行开发','独立审核'][i]}</div>
         <div class="nodes">${members.map(a=>`<div class="link">${memberCard(a)}</div>`).join('')}</div></div>`
     }).join('')}</div>
     <div class="note">${icon('git',16)}开发成员各用独立工作树，集成后由审核员检查，总管复核。</div></section>`
@@ -118,7 +121,7 @@ function metrics(run) {
     ['team','可用成员',members,'人'],
     ['pulse','正在执行',state.setup.status==='running'?1:steps.filter(s=>s.status==='running').length,'个 Agent'],
     ['token','累计用量',count(state.usage.all.total.tokens),'Tokens'],
-    ['time','运行时长',run ? elapsed(run) : '00:00:00','']
+    ['time','运行时长',run ? duration(run) : '00:00:00','']
   ]
   return `<div class="metrics">${items.map(([symbol,label,value,unit])=>`<div><small>${icon(symbol,16)}${label}</small><b>${value}</b> <em>${unit}</em></div>`).join('')}</div>`
 }
@@ -145,14 +148,26 @@ function teamPage() {
     <p>${esc(a.rules)}</p><div class="tags"><span class="truncate">${source(a.provider).name} · ${esc(serviceLabel(a))}</span><span>${a.budget?count(a.budget)+' tokens':'不限用量'}</span></div>
     <footer>${button('agent:'+a.id,'编辑规则','edit','quiet')}${a.role==='developer'?button('clone:'+a.id,'复制','copy','quiet',state.busy):''}</footer></section>`).join('')}</div>`
 }
+function memoryPanel() {
+  const {mode,low,physicalMiB,parallel}=state.performance
+  const total=physicalMiB?`系统识别 ${Number((physicalMiB/1024).toFixed(1))} GB 内存`:'未能读取内存容量，可手动选择'
+  const options={auto:'自动',low:'节省内存',standard:'标准'}
+  return `<section class="panel box memory-box" id="memory-panel">
+    <div class="row"><h2>${icon('monitor')}内存模式</h2><span class="memory-status">${low?'节省内存 · 逐个执行':'标准 · 最多并行 '+parallel+' 人'}</span></div>
+    <p>${total}。自动模式在 8 GB 及以下启用节省内存。</p>
+    <div class="tabs" role="group" aria-label="内存模式">${Object.entries(options).map(([id,label])=>
+      `<button type="button" class="${id===mode?'tab-active':''}" data-do="memory:${id}" aria-pressed="${id===mode}" ${state.busy?'disabled':''}>${label}</button>`).join('')}</div>
+    <small>${low?'开发和只读分工每次执行 1 人。开启节省内存的窗口共用一个任务队列。':'按团队设置执行。节省内存模式会减少并发和页面刷新。'}设置仅保存在此工作区。${state.busy?'任务结束后可切换。':''}</small>
+  </section>`
+}
 function settings() {
   const {env,team,busy}=state
-  return `${projectPanel()}${scanPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
+  return `${projectPanel()}${memoryPanel()}${scanPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
     <p>${esc(env.git||'正在检查 Git')}　·　${env.ready?'Codex 已连接　·　'+env.models.length+' 个可选模型　·　只读与工作区可写沙箱可用':env.checking?'正在检查 Codex':esc(env.error)}</p>
     <small>安装 Git for Windows 和 Codex CLI，运行 codex login 完成登录。仅对可信仓库启动任务。</small>
     <small>数据目录　${esc(state.home)}</small></section>
     <section class="panel box"><h2>${icon('settings')}流量与执行限制</h2>
-    <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel','开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
+    <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel',state.performance.low?'标准模式并行数':'开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
     <small>每个成员的 Token 预算在「Agent 管理」里单独设置。间隔限制针对本机发起的轮次，不限制模型内部请求。</small>
     <button class="primary">保存限制</button></fieldset></form></section>
     <section class="panel box"><h2>${icon('copy')}换机迁移</h2><p>将 EXE 和导出的团队配置复制到新电脑，登录后在此导入。</p>
@@ -172,7 +187,7 @@ function render() {
   const focused=document.activeElement?.dataset?.do
   $('sidebar').innerHTML=sidebar()
   $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
-    dashboard:state.project?'查看团队分工、实时进度和用量':'选择本地项目，开始团队协作',team:'编辑每位成员的模型、规则和预算',
+    dashboard:(state.project?'查看团队分工、实时进度和用量':'选择本地项目，开始团队协作')+(state.performance.low?' · 节省内存':''),team:'编辑每位成员的模型、规则和预算',
     models:'管理服务连接、API 密钥和默认模型',history:'管理草稿、跟踪执行进度，查看最近 30 次任务的交付结果',usage:state.pinned?'该项目窗口的任务、初始化和模型连接测试':'统计当前窗口用量，也可汇总各项目窗口',settings:'管理本机连接、并发限制和团队配置'
   }[view]}</small></div><div class="row actions">
     ${view==='dashboard'?`<span class="live"><i class="dot ${offline?'failed':'done'}"></i>${offline?'连接断开':'实时同步'}</span>`:''}${!busy&&['dashboard','history'].includes(view)?button('lead','交给主控','chat','lead-open'):''}${btn}</div></header>
@@ -290,6 +305,12 @@ document.addEventListener('click', async e=>{
     case 'conversations': await projectSessions(); break
     case 'conversation': openConversation(id); break
     case 'profile-usage': await profileUsage(); break
+    case 'memory':
+      if(state.performance.mode===id || state.busy) break
+      await api('performance',{mode:id})
+      await sync(true)
+      info('内存模式已更新')
+      break
     case 'scope': meterScope=id; render(); break
     case 'filter': boardFilter=id; render(); break
     case 'resume': await openSaved(id,true); break
@@ -356,21 +377,33 @@ async function sync(force=false) {
   const serial=++sequence
   clearTimeout(timer)
   try {
-    const fresh=await api('state')
+    const fresh=await api('state',{compact:true})
     if(serial!==sequence) return
     const changed=JSON.stringify(fresh)!==JSON.stringify(state)
-    const ticking=state?.busy && ['dashboard','history'].includes(view)
     const restored=offline
     offline=false
     state=fresh
-    if(force || changed || ticking || restored) render()
+    if(force || changed || restored) render()
+    else if(fresh.current?.status==='running') {
+      const value=elapsed(fresh.current)
+      document.querySelectorAll('main time[data-running]').forEach(el=>{ if(el.textContent!==value) el.textContent=value })
+    }
   } catch (e) {
     offline=true
     if(state) render()
     else $('main').textContent=e.message
     info('暂时无法同步 · '+e.message)
   } finally {
-    if(serial===sequence) timer=setTimeout(sync, state?.busy||state?.env.checking||state?.scanning ? 900:3500)
+    if(serial===sequence) {
+      const active=state?.busy||state?.env.checking||state?.scanning
+      const low=state?.performance.low
+      if(!(low && document.hidden)) timer=setTimeout(sync,low?(active?1800:8000):(active?900:3500))
+    }
   }
 }
+document.addEventListener('visibilitychange',()=>{
+  if(!state?.performance.low) return
+  if(document.hidden) clearTimeout(timer)
+  else sync(true)
+})
 sync()

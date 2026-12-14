@@ -109,3 +109,10 @@ header .actions {flex-shrink:0}
   .source footer {flex-wrap:wrap}
   .row.actions,.box>.row,.filter-row {flex-wrap:wrap}
 }
+.memory-box .row {flex-wrap:wrap}
+.memory-box .memory-status {font-size:12px;padding:5px 10px;border-radius:8px;background:#f1efff;color:#5642c9}
+.memory-box .tabs {width:fit-content;background:#f7f8fc}
+.memory-box .tabs button {background:transparent}
+.memory-box .tabs button.tab-active {background:white;color:var(--brand);font-weight:600;box-shadow:0 1px 4px #37259920;border-color:#e7e2fd}
+.memory-box p {margin:13px 0}
+.memory-box small {margin:12px 0 0}

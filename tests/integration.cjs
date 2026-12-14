@@ -78,6 +78,12 @@ async function main() {
   let lastId,total,longId,consultId
   await launch(async({api,post,state})=>{
     const {team}=await state()
+    const initial=(await state()).performance
+    assert.equal(initial.mode,'auto')
+    assert.ok(initial.physicalMiB>0)
+    assert.equal((await post('performance',{mode:'invalid'})).status,400)
+    await api('performance',{mode:'standard'})
+    assert.equal((await state()).performance.parallel,team.parallel)
     assert.equal((await post('start',{task:'before configuration'})).status,400)
     assert.equal((await post('project',{repo:path.join(tmp,'nonexistent')})).status,400)
     assert.equal((await api('project',{repo})).repo,repo)
@@ -137,6 +143,7 @@ async function main() {
       await until(async()=>(await state()).current.steps.filter(s=>s.status==='running').length===2,10000)
       assert.equal((await post('start',{repo,task:'other'})).status,400)
       assert.equal((await post('config',team)).status,400)
+      assert.equal((await post('performance',{mode:'low'})).status,400)
     })
     assert.equal(r.Tokens,300)
     assert.equal((await state()).usage.all.total.tokens,350)
@@ -144,12 +151,26 @@ async function main() {
     assert.equal(r.steps[1].model,'custom-model')
     assert.equal(git(r.path,'diff','--cached','--name-only'),'dev-1.txt\ndev-2.txt')
     const lead=(task,status='done',allowDevelopment=false)=>run(task,status,null,{reader:'@lead',allowDevelopment})
+    await api('performance',{mode:'low'})
+    assert.equal((await state()).performance.parallel,1)
+    assert.equal((await state()).team.parallel,team.parallel)
+    assert.equal((await state()).team.mode,undefined)
+    const serial=await run('LOW_MEMORY','done')
+    assert.equal(serial.lowMemory,true)
+    function serialSteps(job,phase) {
+      const phases=job.steps.filter(step=>step.phase===phase).sort((a,b)=>a.started.localeCompare(b.started))
+      assert.equal(phases.length,2)
+      assert.ok(Date.parse(phases[0].ended)<=Date.parse(phases[1].started),'overlapping '+phase+' steps')
+    }
+    serialSteps(serial,'develop')
+    assert.equal(serial.Tokens,300)
     const direct=await lead('LEAD_DIRECT TEST_TURN_ITEMS_ONLY')
     assert.deepEqual(direct.steps.map(s=>s.phase),['route'])
     assert.equal(direct.Tokens,50)
     assert.equal(direct.outcome,'已核对项目，当前问题无需分工。')
     assert.equal(await replyBody(api,direct.id),direct.outcome)
     const consult=await lead('LEAD_CONSULT')
+    serialSteps(consult,'consult')
     consultId=consult.id
     assert.equal(consult.Tokens,200)
     assert.deepEqual(consult.steps.map(s=>[s.phase,s.id]),[
@@ -182,6 +203,11 @@ async function main() {
     assert.ok(long.steps[0].result.length<longAnswer.length)
     assert.equal(long.steps[0].replies,undefined)
     assert.equal(await replyBody(api,longId),longAnswer)
+    const compact=await api('state',{compact:true})
+    assert.equal(compact.current.steps[0].result,'')
+    assert.equal((await api('history',{id:longId})).steps[0].result,long.steps[0].result)
+    assert.equal(await replyBody(api,longId),longAnswer)
+    console.log('PASS low-memory serial execution, unchanged team, compact polling and full reply')
     const missing=await run('TEST_COMMENTARY_ONLY','failed',null,{reader:'web'})
     assert.match(missing.outcome,/未返回最终消息/)
     assert.deepEqual((await api('replies',{id:missing.id,step:0})).messages.map(m=>m.phase),['commentary'])
@@ -221,6 +247,10 @@ async function main() {
     total=(await state()).usage.all.total.tokens
   })
   await launch(async({state,api})=>{
+    assert.equal((await state()).performance.mode,'low')
+    assert.equal((await state()).performance.parallel,1)
+    await api('performance',{mode:'standard'})
+    assert.equal((await state()).performance.parallel,3)
     assert.equal((await state()).project,repo)
     assert.equal((await state()).usage.all.total.tokens,total)
     assert.equal((await state()).team.agents[1].budget,25)

@@ -165,6 +165,90 @@ namespace AgentDeck
                 rows.Last().text.EndsWith("尾部") && stream.Result() == body, "snapshot caps do not truncate raw final text");
         }
 
+        static void Buffers()
+        {
+            Reset();
+            Complete(Assistant("a", "commentary", new string('甲', 64000)));
+            var first = rows.Single();
+            Delta("b", "结论");
+            Check(first != rows[0] && Object.ReferenceEquals(first.text, rows[0].text),
+                "completed content shared across independent snapshots");
+            End();
+            Check(Object.ReferenceEquals(rows.Last().text, stream.Result()), "reuse sealed delta-only answer");
+
+            Reset();
+            string tail = new string('乙', 95998);
+            string full = "123" + Char.ConvertFromUtf32(0x1f600) + tail;
+            Delta("a", full);
+            Check(rows.Single().text == "…" + tail, "live tail does not split surrogate pairs");
+            End();
+            Check(rows.Single().text == "…" + tail && stream.Result() == full, "sealed tail preserves raw answer");
+
+            Reset(true);
+            Start("a", "commentary");
+            Delta("a", "\n  ");
+            Delta("a", " {\"secret\":\"" + new string('x', 100000) + "\"}");
+            Check(rows.Length == 0 && !snapshots.Any(x => x.Contains("secret")), "check protocol prefix before clipping");
+            End();
+            NoAnswer();
+
+            Reset(true);
+            string verdict = Json.Encode(new { pass = false, summary = new string('否', 100000) + "拒绝" });
+            Delta("a", verdict);
+            Check(rows.Length == 0, "structured verdict stays private during streaming");
+            End();
+            Check(rows.Single().text.Length == 96000 && rows.Single().text.EndsWith("拒绝") && stream.Result() == verdict,
+                "bounded report leaves raw verdict intact");
+
+            Reset();
+            Complete(Assistant("old", "commentary", "earlier"));
+            stream.Accept("item/agentMessage/delta", new Map { {"threadId","t"}, {"itemId","a"}, {"delta",new string('x',1000000)} });
+            stream.Flush();
+            Check(rows.Single().id == "a" && rows[0].text.Length == 96000, "aggregate raw cap evicts older rows");
+            bool rejected = false;
+            try { Delta("a", "x"); }
+            catch (InvalidOperationException e) { rejected = e.Message.Contains("100 万"); }
+            Check(rejected, "oversized delta rejected before appending");
+        }
+
+        static void Storage()
+        {
+            string home = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "archive-" + Guid.NewGuid().ToString("N"));
+            var store = new ReplyStore(home);
+            var run = new Run();
+            var step = new Step { status = "done", result = "摘要", replyVersion = 2 };
+            run.steps.Add(step);
+            Reset();
+            Complete(Assistant("a", "commentary", "核对中"));
+            End(Assistant("b", "final_answer", new string('文', 90000) + "结束"));
+            step.replies = rows;
+            string file = Path.Combine(home, "replies", run.id + "-0.json");
+            // Block the temporary file, forcing Save to fail after creating the directory.
+            Directory.CreateDirectory(file + ".new");
+            try
+            {
+                bool failed = false;
+                try { store.Archive(run, step); }
+                catch (IOException) { failed = true; }
+                catch (UnauthorizedAccessException) { failed = true; }
+                var expected = Json.Encode(new { messages = rows, notice = "" });
+                Check(failed && step.replies == rows && Json.Encode(store.Read(run, 0)) == expected,
+                    "failed archive retains live snapshot");
+                Directory.Delete(file + ".new");
+                store.Archive(run, step);
+                Check(File.Exists(file) && step.replies == null && step.replyVersion == 2, "release only after save");
+                Check(Json.Encode(store.Read(run, 0)) == expected && step.replies == null, "read without repopulating history");
+                var previous = Json.Read<Run>(Json.Encode(run));
+                Check(Json.Encode(new ReplyStore(home).Read(previous, 0)) == expected, "read full body after restart");
+                File.WriteAllText(file, "{");
+                string fallback = Json.Encode(store.Read(previous, 0));
+                Check(fallback.Contains("不可用") && fallback.Contains("摘要"), "damaged archive falls back to report");
+                File.Delete(file);
+                Check(Json.Encode(store.Read(previous, 0)).Contains("摘要"), "legacy history with report only");
+            }
+            finally { Directory.Delete(home, true); }
+        }
+
         static void Protocol()
         {
             var home = AppDomain.CurrentDomain.BaseDirectory;
@@ -204,6 +288,8 @@ namespace AgentDeck
                 Replays();
                 Privacy();
                 Reports();
+                Buffers();
+                Storage();
                 Protocol();
                 Console.WriteLine("ReplyStream: " + checks + " checks passed");
                 return 0;

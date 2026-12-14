@@ -62,7 +62,15 @@ namespace AgentDeck
 
     sealed class ProjectConversations
     {
-        const int PageSize = 12;
+        readonly bool lowMemory;
+        readonly int pageSize;
+
+        public ProjectConversations(bool lowMemory = false)
+        {
+            this.lowMemory = lowMemory;
+            pageSize = lowMemory ? 4 : 12;
+        }
+
         static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
         static readonly string[] Kinds = { "cli", "vscode", "exec", "appServer", "subAgent",
             "subAgentThreadSpawn", "subAgentOther", "subAgentReview" };
@@ -276,7 +284,8 @@ namespace AgentDeck
 
         static string UserText(Map item)
         {
-            var text = String.Join("\n", Rows(item, "content").Where(c => c.Str("type") == "text").Select(c => c.Str("text")));
+            var parts = Rows(item, "content").Where(c => c.Str("type") == "text").Select(c => c.Str("text")).ToArray();
+            var text = parts.Length == 1 ? parts[0] : String.Join("\n", parts);
             text = Injected.Replace(text.Trim(), "").Trim();
             if (text.StartsWith("# Files mentioned by the user:", StringComparison.OrdinalIgnoreCase))
             {
@@ -289,13 +298,18 @@ namespace AgentDeck
             return text;
         }
 
-        static List<object> Messages(IEnumerable<Map> turns, bool hideInput)
+        List<object> Messages(IEnumerable<Map> turns, bool hideInput, out bool truncated)
         {
+            truncated = false;
             var messages = new List<object>();
             int group = 0;
             foreach (var turn in turns)
             {
                 group++;
+                // Reserve space for the answer even after a long prompt or many progress
+                // updates. Bound both text and DOM rows before serializing the page.
+                int[] remaining = lowMemory ? new[] { 4096, 4096, 8192 } : null;
+                int[] counts = lowMemory ? new int[3] : null;
                 foreach (var item in Rows(turn, "items"))
                 {
                     bool user = item.Str("type") == "userMessage";
@@ -305,6 +319,27 @@ namespace AgentDeck
                     if (phase != "" && phase != "commentary" && phase != "final_answer" && phase != "partial_answer") continue;
                     string text = user ? UserText(item) : item.Str("text");
                     if (String.IsNullOrWhiteSpace(text)) continue;
+                    if (lowMemory)
+                    {
+                        int slot = user ? 0 : (phase == "commentary" || phase == "partial_answer") ? 1 : 2;
+                        int left = remaining[slot];
+                        if (left == 0 || ++counts[slot] > 32)
+                        {
+                            truncated = true;
+                            continue;
+                        }
+                        if (text.Length > left)
+                        {
+                            truncated = true;
+                            remaining[slot] = 0;
+                            string marker = "…（已截断）";
+                            if (left < marker.Length) marker = "…";
+                            int end = left - marker.Length;
+                            if (end > 0 && Char.IsHighSurrogate(text[end - 1])) end--;
+                            text = text.Substring(0, end) + marker;
+                        }
+                        else remaining[slot] -= text.Length;
+                    }
                     messages.Add(new { turn = group, role = user ? "user" : "assistant", phase, text,
                         at = phase == "commentary" ? null : Time(turn.Get(user ? "startedAt" : "completedAt")) });
                 }
@@ -328,12 +363,12 @@ namespace AgentDeck
                     if (user != account) throw new InvalidOperationException();
                     bool active = Active(Authorize(rpc, roots, entry));
                     var page = current != null && current.before != null ? null :
-                        rpc.HistoryCall("thread/turns/list", new { threadId = entry.thread, limit = PageSize, itemsView = "full",
+                        rpc.HistoryCall("thread/turns/list", new { threadId = entry.thread, limit = pageSize, itemsView = "full",
                             sortDirection = "desc", cursor = current == null ? null : current.cursor }, current == null ? entry.thread : null);
                     IEnumerable<Map> rows;
                     if (page != null)
                     {
-                        rows = Rows(page, "data").Take(PageSize);
+                        rows = Rows(page, "data").Take(pageSize);
                         if (page.Str("nextCursor") != "")
                             next = new Position { owner = id, cursor = page.Str("nextCursor") };
                     }
@@ -346,13 +381,16 @@ namespace AgentDeck
                         var all = Rows(thread, "turns").ToList();
                         int end = current == null ? all.Count : all.FindIndex(t => t.Str("id") == current.before);
                         if (end < 0) throw new InvalidOperationException();
-                        int start = Math.Max(0, end - PageSize);
+                        int start = Math.Max(0, end - pageSize);
                         rows = all.Skip(start).Take(end - start).Reverse();
                         if (start > 0 && all[start].Str("id") != "")
                             next = new Position { owner = id, before = all[start].Str("id") };
                     }
                     active = active || rows.Any(t => t.Str("status") == "inProgress");
-                    return new { active, messages = Messages(rows, entry.source == "subAgent"), nextCursor = next == null ? null : key };
+                    bool truncated;
+                    var messages = Messages(rows, entry.source == "subAgent", out truncated);
+                    return new { active, pageSize, messages, nextCursor = next == null ? null : key,
+                        notice = truncated ? "低内存模式下，本页部分内容已截断。请在 Codex 中查看完整会话。" : "" };
                 });
                 if (next != null)
                 {

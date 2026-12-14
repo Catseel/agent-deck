@@ -52,6 +52,7 @@ namespace AgentDeck
                 await view.EnsureCoreWebView2Async(environment);
                 if (closing) return;
                 var core = view.CoreWebView2;
+                ApplyMemoryTarget();
                 var settings = core.Settings;
                 settings.AreDevToolsEnabled = false;
                 settings.AreDefaultContextMenusEnabled = false;
@@ -79,6 +80,19 @@ namespace AgentDeck
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
             }
+        }
+
+        void ApplyMemoryTarget()
+        {
+            try
+            {
+                view.CoreWebView2.MemoryUsageTargetLevel = host.LowMemory
+                    ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+            }
+            // Older WebView2 runtimes still benefit from the scheduler and paging limits.
+            catch (NotImplementedException) { }
+            catch (NotSupportedException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
         }
 
         CoreWebView2WebResourceResponse Response(int status, string mime, byte[] body)
@@ -156,6 +170,7 @@ namespace AgentDeck
                 }
                 string data = Body(req.Content);
                 var json = await Task.Run(() => host.Handle(route, data));
+                if (!closing && route == "/performance") ApplyMemoryTarget();
                 if (!closing) e.Response = Response(200, "application/json", Encoding.UTF8.GetBytes(json));
             }
             catch (Exception ex)

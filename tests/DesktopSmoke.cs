@@ -23,11 +23,13 @@ class DesktopSmoke
 
     static async Task Expect(string condition)
     {
-        for (int i = 0; i < 100; ++i)
+        int attempts = view.CoreWebView2 == null ? 330 : 120;
+        for (int i = 0; i < attempts; ++i)
         {
             if (view.CoreWebView2 != null && await Eval("Boolean(" + condition + ")") == "true") return;
             await Task.Delay(140);
         }
+        if (view.CoreWebView2 == null) throw new Exception("WebView2 did not finish starting before the deadline");
         throw new Exception(condition + " not met: " + await Eval("document.body.innerText.slice(0,350)"));
     }
 
@@ -98,6 +100,18 @@ class DesktopSmoke
         if (!File.ReadAllText(Path.Combine(home,"team.json")).Contains("45678")) throw new Exception("Save failed");
         Console.WriteLine("PASS provider settings and persistent team POST");
         await Click("nav:settings");
+        await Expect("state.performance.mode==='auto' && state.performance.physicalMiB>0");
+        await Click("memory:low");
+        await Expect("state.performance.low && state.performance.mode==='low' && state.performance.parallel===1 && state.team.parallel===3");
+        await Expect("document.querySelector('#memory-panel').innerText.includes('逐个执行')");
+        if (view.CoreWebView2.MemoryUsageTargetLevel.ToString() != "Low") throw new Exception("WebView2 target is not Low");
+        await Capture("desktop-memory");
+        await Click("memory:standard");
+        await Expect("!state.performance.low && state.performance.parallel===3");
+        if (view.CoreWebView2.MemoryUsageTargetLevel.ToString() != "Normal") throw new Exception("WebView2 target not restored");
+        await Click("memory:auto");
+        await Expect("state.performance.mode==='auto'");
+        Console.WriteLine("PASS memory selector, WebView2 low and normal targets, preserved parallelism");
         await Click("project");
         await Expect("document.querySelector('#project-form').innerText.includes('检查环境')");
         await Capture("desktop-import");
