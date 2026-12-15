@@ -99,7 +99,7 @@ namespace AgentDeck
         public int replyVersion;
         internal ReplyMessage[] replies;
         public long tokens, input, output, cached;
-        public bool metered, attempted, partial;
+        public bool metered, attempted, partial, integrated;
         public int budget;
 
         internal Step ForPolling()
@@ -121,6 +121,11 @@ namespace AgentDeck
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
         public bool allowDevelopment, lowMemory;
+        public string parentId = "", adjustment = "", inherited = "", recoveryNotice = "";
+        public List<WorkProduct> products = new List<WorkProduct>();
+        public string priorInstructions = "";
+        internal string priorReport = "";
+        internal string[] carry = new string[0];
         public string started = DateTime.Now.ToString("o"), ended;
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();
@@ -128,13 +133,14 @@ namespace AgentDeck
         internal Run ForPolling()
         {
             var snapshot = (Run)MemberwiseClone();
+            snapshot.products = new List<WorkProduct>(products);
             snapshot.steps = steps.Select(s => s.ForPolling()).ToList();
             snapshot.log = log.Take(40).ToList();
             return snapshot;
         }
         public object Brief()
         {
-            return new { id, repo, reader, task = Json.Clip(task, 160), path, started, ended, status, Tokens };
+            return new { id, repo, reader, parentId, task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, Tokens };
         }
     }
 }

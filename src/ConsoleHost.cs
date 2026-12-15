@@ -10,7 +10,7 @@ namespace AgentDeck
 {
     public sealed class Draft
     {
-        public string id, task, repo, reader, saved;
+        public string id, task, repo, reader, saved, parentId, adjustment, inherited;
     }
 
     sealed class ConsoleHost : IDisposable
@@ -26,6 +26,24 @@ namespace AgentDeck
             public readonly object Brief;
             readonly string file;
             readonly Run fallback;
+            List<WorkProduct> discovered;
+            string notice;
+
+            public Run WithProducts(string home, string project)
+            {
+                var run = Read();
+                Json.Require(run.repo == project, "请切换回来源项目再继续");
+                if (discovered == null)
+                {
+                    if (run.products.Count == 0 && String.IsNullOrEmpty(run.recoveryNotice))
+                        Recovery.Capture(home, run, home);
+                    discovered = run.products;
+                    notice = run.recoveryNotice;
+                }
+                run.products = discovered;
+                run.recoveryNotice = notice;
+                return run;
+            }
 
             public HistoryRecord(Run run, string file)
             {
@@ -160,7 +178,9 @@ namespace AgentDeck
                 string text = req.Str("task").Trim();
                 Json.Require(text.Length > 0 && text.Length <= 16000 && next.Count < 100, "任务需为 1 至 16000 字，最多保留 100 条草稿");
                 Json.Require(req.Str("repo") == project && project != "", "请确认当前项目目录");
-                next.Insert(0, new Draft { id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
+                var adjustment = req.Str("adjustment").Trim();
+                Json.Require(adjustment.Length <= 4000, "补充要求最多 4000 字");
+                next.Insert(0, new Draft { parentId = req.Str("parentId"), adjustment = adjustment, inherited = req.Str("inherited"), id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
                     reader = req.Str("reader"), task = text, saved = DateTime.Now.ToString("o") });
             }
             Json.Save(draftFile, next);
@@ -200,6 +220,27 @@ namespace AgentDeck
             });
         }
 
+        HistoryRecord FindRecord(string id)
+        {
+            var previous = records.FirstOrDefault(r => r.Id == id);
+            if (previous != null) return previous;
+            // A saved adjustment draft may outlive the 30 records on the task board.
+            Json.Require(System.Text.RegularExpressions.Regex.IsMatch(id ?? "", @"\A\d{8}-\d{6}-[a-f0-9]{6}\z"), "无效的来源任务");
+            var file = Path.Combine(history, id + ".json");
+            Json.Require(File.Exists(file), "来源任务不存在，原草稿仍保留");
+            var run = Json.Read<Run>(File.ReadAllText(file));
+            Json.Require(run.id == id, "来源任务标识不一致");
+            Json.Require(pinned == null || run.repo == pinned, "任务不属于当前项目");
+            return new HistoryRecord(run, file);
+        }
+
+        Run Previous(string id)
+        {
+            var run = FindRecord(id).WithProducts(home, project);
+            Json.Require(Recovery.Eligible(run), "仅未完成的任务可以继续修复");
+            return run;
+        }
+
         void Start(Map request)
         {
             Json.Require(stop == null, "已有任务正在执行");
@@ -213,9 +254,13 @@ namespace AgentDeck
                 LocalProviders.Key(Provider.Find(a.provider), providers.For(a));
             string task = request.Str("task").Trim();
             Json.Require(task.Length > 0 && task.Length <= 16000, "请输入 1 至 16000 字的任务描述");
+            var next = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
+            string parent = request.Str("parentId");
+            if (parent != "")
+                Recovery.Configure(home, next, Previous(parent), request.Str("inherited"), request.Str("adjustment").Trim());
             var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
             if (draft != null && draft.repo == repo) DraftAction(request, true);
-            current = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
+            current = next;
             current.allowDevelopment = reader == "@lead" && Object.Equals(request.Get("allowDevelopment"), true);
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             var scheduler = new Scheduler(team, current, gate, stop, Path.Combine(home, "work"), providers, setup,
@@ -225,8 +270,13 @@ namespace AgentDeck
                 }, memory.Low);
             job = Task.Run(() => {
                 scheduler.Execute();
+                // Snapshot outside the host lock so the UI can still poll a large interrupted workspace.
+                var snapshot = next.ForPolling();
+                Recovery.Capture(home, snapshot, home);
                 lock (gate)
                 {
+                    current.products = snapshot.products;
+                    current.recoveryNotice = snapshot.recoveryNotice;
                     ledger.TaskRun(current);
                     string file = Path.Combine(history, current.id + ".json");
                     try { Json.Save(file, current); }
@@ -323,7 +373,7 @@ namespace AgentDeck
                     case "/state":
                         var compact = memory.Low && current != null && Object.Equals(Json.Read<Map>(body).Get("compact"), true);
                         return Json.Encode(new { team, env, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
-                            pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, task = Json.Clip(d.task, 160) }),
+                            pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, d.parentId, adjustment = Json.Clip(d.adjustment ?? "", 160), task = Json.Clip(d.task, 160) }),
                             performance = memory.Snapshot(team.parallel), usage = ledger.Summary(project), history = records.Select(r => r.Brief) });
                     case "/performance":
                         Json.Require(!Busy, "任务或初始化完成后才能更改内存模式");
@@ -342,14 +392,21 @@ namespace AgentDeck
                     case "/read-draft":
                         var draftId = Json.Read<Map>(body).Str("id");
                         return Json.Encode(drafts.Single(d => d.id == draftId));
+                    case "/patch":
+                        var patch = Json.Read<Map>(body);
+                        return Json.Encode(Recovery.Preview(home, Previous(patch.Str("id")), patch.Str("key")));
+                    case "/continuation":
+                        return Json.Encode(Previous(Json.Read<Map>(body).Str("id")));
                     case "/history":
                         var id = Json.Read<Map>(body).Str("id");
-                        return Json.Encode(records.Single(r => r.Id == id).Read());
+                        var record = FindRecord(id);
+                        var past = record.Read();
+                        Json.Require(pinned == null || past.repo == pinned, "任务不属于当前项目");
+                        return Json.Encode(past.repo == project && Recovery.Eligible(past) ? record.WithProducts(home, project) : past);
                     case "/replies":
                         var query = Json.Read<Map>(body);
                         var runId = query.Str("id");
-                        var saved = records.FirstOrDefault(r => r.Id == runId);
-                        var item = current != null && current.id == runId ? current : saved == null ? null : saved.Read();
+                        var item = current != null && current.id == runId ? current : FindRecord(runId).Read();
                         int index;
                         Json.Require(item != null && (pinned == null || item.repo == pinned), "任务不存在或已切换项目");
                         Json.Require(Int32.TryParse(Convert.ToString(query.Get("step")), out index), "无效的任务阶段");

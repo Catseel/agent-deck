@@ -209,6 +209,32 @@ class DesktopSmoke
         await Click("cancel");
         await Expect("state.usage.all.total.tokens===500 && !state.current.allowDevelopment");
         Console.WriteLine("PASS history body, original question, deduplication, lead consult, worker and final replies, unchanged usage on read");
+
+        await Click("task");
+        await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
+        await Eval("$('launch').elements.task.value='离线验收 · 为项目列表增加空状态提示，并补充接口异常测试。 REJECT'; $('launch-button').click()");
+        await Expect("!dialog.open && !state.busy && state.history.length===3 && state.current.status==='blocked'");
+        await Click("filter:attention");
+        await Eval("document.querySelector('.record').click()");
+        await Expect("selected && selected.status==='blocked' && selected.products[0].count===2");
+        await Eval("document.querySelector('.recovery details').open=true");
+        await Capture("desktop-review-recovery");
+        await Click("patch:result");
+        await Expect("dialog.open && document.querySelector('#patch-form .add').textContent.includes('dev-1.txt')");
+        await Capture("desktop-recovery-diff");
+        await Click("cancel");
+        await Eval("document.querySelector('.recovery button').click()");
+        await Expect("document.querySelector('#repo-result.ready') && $('launch').elements.inherited.value==='result'");
+        await Eval("$('launch').elements.adjustment.value='保留已完成的两个文件，按照审核意见修复接口超时的提示，并重新执行回归测试。';");
+        await Capture("desktop-refine");
+        await Eval("$('launch').querySelector('[value=draft]').click()");
+        await Expect("!dialog.open && state.drafts.length===1 && state.drafts[0].parentId===state.current.id");
+        await Eval("document.querySelector('.draft-row .record').click()");
+        await Expect("document.querySelector('#repo-result.ready') && $('launch').elements.adjustment.value.includes('接口超时') && $('launch').elements.inherited.value==='result'");
+        await Eval("$('launch').elements.adjustment.value+=' FIX_REVIEW'; $('launch-button').click()");
+        await Expect("!dialog.open && !state.busy && state.history.length===4 && state.current.status==='done' && state.current.parentId===state.history[1].id && !state.drafts.length");
+        await Expect("state.usage.all.total.tokens===1100 && state.history[1].status==='blocked'");
+        Console.WriteLine("PASS blocked review, preserved files, supplement draft, new run and independent usage");
     }
 
     [STAThread]

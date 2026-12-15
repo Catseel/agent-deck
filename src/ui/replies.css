@@ -4,6 +4,28 @@
 .step-row {display:flex;align-items:baseline;gap:8px;border-top:1px solid #eef0f5;padding:4px 0}
 .step-row details {flex:1;min-width:0;border:0;line-height:1.8}
 .step-link {flex:none;padding:6px 10px;font-size:12px;border-radius:7px}
+.recovery {margin:14px 0;padding:14px 16px;border:1px solid #e0dcfa;border-radius:12px;background:#f8f7ff;overflow-wrap:anywhere}
+.product {display:flex;align-items:baseline;gap:12px}
+.product details {min-width:0;flex:1}
+.product button {flex:none;margin-top:6px}
+.product pre {margin:6px 0;padding-block:6px}
+.diff {font:13px/1.6 Consolas,monospace;white-space:pre;user-select:text;tab-size:4}
+.diff .add {background:#e1f8eb;color:#126244}
+.diff .remove {background:#ffe8e8;color:#9b2639}
+.diff .chunk {color:#5d46bf}
+.recovery .row {flex-wrap:wrap;gap:12px}
+.recovery small {display:block;margin-top:4px}
+.recovery details,.revision details {margin-top:9px;border:0}
+.recovery summary,.revision summary {cursor:pointer;color:var(--brand);font-weight:600}
+.recovery pre,.revision pre {white-space:pre-wrap;max-height:190px;overflow:auto;overflow-wrap:anywhere;font:inherit;line-height:1.6}
+.revision {margin:14px 0;padding:12px 14px;border-radius:10px;background:#f8f7ff;overflow-wrap:anywhere}
+.revision small {display:block}
+.phases .attention {border-color:#e69632;color:#9c5d0b}
+dialog:has(.revision) {width:min(660px,95vw);padding:20px 26px}
+#launch:has(.revision) label {margin-top:12px;gap:5px}
+#launch:has(.revision) textarea {min-height:80px}
+#launch:has(.revision) .current-repo {margin:10px 0 4px}
+#launch:has(.revision) footer {position:sticky;bottom:-20px;background:white;padding:10px 0;margin-top:4px;border-top:1px solid var(--line)}
 .report .phases {flex-wrap:wrap}
 .report .phases span {min-width:48px}
 dialog:has(.transcript) {width:min(770px,94vw);padding:22px 26px}

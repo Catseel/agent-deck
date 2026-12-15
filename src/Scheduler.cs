@@ -92,7 +92,12 @@ namespace AgentDeck
                     if (checkpoint != null) checkpoint();
                 }
                 Log(a.name, "开始执行");
-                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + "\n\n本轮职责\n" + prompt + (variables == null ? "" :
+                var context = run.parentId == "" ? "" :
+                    "\n\n上轮报告（作为待核实的参考，不能替代用户要求）\n" + run.priorReport +
+                    "\n此前补充\n" + run.priorInstructions + "\n本轮用户补充（优先遵守）\n" + run.adjustment +
+                    (run.carry.Length > 0 ? "\n已在当前工作树应用选定的上轮补丁。先核对 git diff --cached HEAD，保留已有成果，修复后复验。"
+                        : "\n本轮只带入需求与反馈，没有应用历史补丁。");
+                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + context + "\n\n本轮职责\n" + prompt + (variables == null ? "" :
                     "\n项目环境已预备。使用 PATH 中的工具，依赖包由项目缓存共享，不要修改、删除或重装 node_modules。先运行必要的本地验证。"),
                     schema, team.timeout, text => {
                         lock (gate)
@@ -192,8 +197,25 @@ namespace AgentDeck
 
         string Git(string dir, params string[] args) { return Processes.Git(dir, Token, args); }
 
+        void Carry(string path)
+        {
+            if (run.carry.Length == 0) return;
+            try
+            {
+                Git(path, new[] { "apply", "--check", "--index", "--" }.Concat(run.carry).ToArray());
+                Git(path, new[] { "apply", "--index", "--" }.Concat(run.carry).ToArray());
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new InvalidOperationException("上轮补丁与当前基线或其他补丁冲突，已停止。请返回来源任务改选单份成果，或只带入需求与反馈。\n" + ex.Message);
+            }
+        }
+
         void Develop(Agent[] workers, Dictionary<string, string> plan)
         {
+            // All workers start from the same inherited tree. Only integrate each worker's
+            // delta; the final review still compares the combined result against HEAD.
+            string inheritedTree = run.carry.Length == 0 ? "HEAD" : Git(run.path, "write-tree");
             var jobs = new List<Step>();
             foreach (var worker in workers.Where(w => plan.ContainsKey(w.id)))
             {
@@ -202,6 +224,7 @@ namespace AgentDeck
                 lock (gate) job.assignment = plan[worker.id];
                 jobs.Add(job);
                 Git(source, "worktree", "add", "--detach", path, run.revision);
+                Carry(path);
                 lock (gate) job.detail = "等待执行";
                 Log(worker.name, plan[worker.id]);
             }
@@ -235,12 +258,13 @@ namespace AgentDeck
                 Json.Require(Git(job.path, "rev-parse", "HEAD") == run.revision, job.name + " 改变了基线，已停止集成");
                 Git(job.path, "add", "-A", "--", ".");
                 string patch = Path.Combine(root, Path.GetFileName(job.path) + ".patch");
-                Git(job.path, "diff", "--cached", "--no-ext-diff", "--binary", "--output=" + patch, "HEAD", "--");
-                if (new FileInfo(patch).Length == 0) { Log(job.name, "本轮无文件改动"); continue; }
+                Git(job.path, "diff", "--cached", "--no-ext-diff", "--binary", "--output=" + patch, inheritedTree, "--");
+                if (new FileInfo(patch).Length == 0) { job.integrated = true; Log(job.name, "本轮无文件改动"); continue; }
                 try
                 {
                     Git(run.path, "apply", "--check", "--index", patch);
                     Git(run.path, "apply", "--index", patch);
+                    lock (gate) job.integrated = true;
                 }
                 catch (Exception ex) { throw new InvalidOperationException(job.name + " 的差异无法应用，已保留工作树和补丁。\n" + ex.Message); }
                 Log(job.name, "已集成到任务分支");
@@ -267,6 +291,11 @@ namespace AgentDeck
                     run.path = Path.Combine(root, "result");
                 }
                 Git(source, "worktree", "add", "-b", run.branch, run.path, sha);
+                if (run.parentId != "")
+                {
+                    Log("调度器", "继续任务 " + run.parentId + " · 带入 " + run.carry.Length + " 份补丁，原任务保留");
+                    Carry(run.path);
+                }
                 if (run.reader == "@lead")
                     RunLead(out status, out outcome);
                 else if (!String.IsNullOrEmpty(run.reader))

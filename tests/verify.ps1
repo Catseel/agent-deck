@@ -18,6 +18,7 @@ try {
         $testOut = $out
         if ($suite -eq 'ProfileTests') {
             $testFiles += (Resolve-Path -LiteralPath 'src\desktop\Profiles.cs').Path
+            $testFiles += (Resolve-Path -LiteralPath 'tools\ImportDesktopHistory.cs').Path
         }
         if ($suite -eq 'ProjectConversationsTests') {
             # This suite creates its own codex.exe on PATH. Keep the shared fixture out of its directory.

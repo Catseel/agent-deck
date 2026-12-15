@@ -64,7 +64,14 @@ class FakeCodex
                     else if (directory.StartsWith("dev-"))
                     {
                         Thread.Sleep(900);
-                        File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
+                        if (task.Contains("FIX_REVIEW"))
+                        {
+                            if (!File.Exists("dev-1.txt") || !File.Exists("dev-2.txt") || !task.Contains("fixture rejected"))
+                                throw new InvalidOperationException("Missing code or feedback");
+                            File.WriteAllText(directory + ".revised.txt", "updated");
+                        }
+                        else File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
+                        if (task.Contains("PARTIAL_FAIL")) return;
                         result = "offline fixture " + directory;
                     }
                     else if (task.Contains("仅作只读判断"))
@@ -96,7 +103,7 @@ class FakeCodex
                     else
                     {
                         bool fail = (task.Contains("BLOCK") && task.Contains("只读评估")) ||
-                            (task.Contains("REJECT") && task.Contains("只读审核"));
+                            (task.Contains("REJECT") && !task.Contains("FIX_REVIEW") && task.Contains("只读审核"));
                         result = json.Serialize(new { pass = !fail, summary = fail ? "fixture rejected" : "fixture passed" });
                     }
                     var answer = new { type = "agentMessage", id = "final", phase = "final_answer", text = result };

@@ -300,6 +300,12 @@ document.addEventListener('click', async e=>{
       break
     case 'cancel': dialog.close(); break
     case 'task': newTask(); break
+    case 'patch': await openPatch(id); break
+    case 'refine': {
+      const r=await api('continuation',{id})
+      newTask(r.task,r.products?.length?'':r.reader||'','',r)
+      break
+    }
     case 'lead': newTask('','@lead'); break
     case 'reply': openStep(Number(id)); break
     case 'conversations': await projectSessions(); break
@@ -325,7 +331,7 @@ document.addEventListener('click', async e=>{
       info('工作区路径已复制')
       break
     }
-    case 'record': selected=await api('history',{id}); render(); window.scrollTo(0,0); break
+    case 'record': selected=await api('history',{id}); view='history'; render(); window.scrollTo(0,0); break
     case 'back': selected=null; render(); break
     case 'probe': await api('check'); await sync(true); break
     case 'export': {

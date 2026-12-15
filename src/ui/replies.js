@@ -7,7 +7,7 @@ function latestAnswer() {
   const r=state.current
   if (!r || r.repo!==state.project || boardFilter!=='all' || !r.outcome) return ''
   return `<section class="panel latest-reply"><div class="panelhead"><h2>${icon('chat')}${r.status==='done'?'最近答复':'最近任务'}${badge(r.status)}</h2>
-    ${button('record:'+r.id,'任务详情','arrow','quiet')}</div>
+    ${button('record:'+r.id,'任务详情','arrow','quiet')}</div>${recoveryPanel(r)}
     <small class="truncate">${esc(r.task)}</small><p>${esc(r.outcome)}</p></section>`
 }
 function sessionEntry() {
@@ -25,17 +25,47 @@ function stageList(run) {
   else if(run.reader!=='@lead') names.push('inspect')
   else if(run.steps.some(s=>s.phase==='consult') || run.stage==='consult') names.push('consult','synthesis')
   const active=names.indexOf(run.stage)
-  return names.map((k,i)=>`<span class="${i<active||run.status==='done'?'complete':i===active?'active':''}">${stageName(run,k)}</span>`).join('')
+  return names.map((k,i)=>{
+    const needsWork=run.steps.some(s=>s.phase===k && ['blocked','failed','stopped'].includes(s.status))
+    const cls=needsWork?'attention':i<active||run.status==='done'?'complete':i===active?'active':''
+    return `<span class="${cls}">${stageName(run,k)}</span>`
+  }).join('')
 }
 function stepMeta(s) {
   const tokens=s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${usage([s]).text}`:'暂未上报用量'
   return `<small>${esc(s.path)}</small><small>${esc(source(s.provider).name)} · ${esc(s.model)} · ${tokens}</small>`
 }
+function recoveryPanel(r) {
+  if(!r.ended || !['blocked','failed','stopped'].includes(r.status)) return ''
+  const products=r.products||[], here=r.repo===state.project
+  return `<div class="recovery">
+    <div class="row"><div class="grow"><strong>${products.length?'已保留本轮改动和阶段报告':'已保留本轮记录'}</strong>
+    <small>${here?'补充要求后另开一轮，原记录和工作区保持不变。':'请先切换到来源项目。'}</small></div>
+    ${button('refine:'+r.id,'继续修复','edit','primary',state.busy||!here)}</div>
+    ${products.map(p=>`<div class="product"><details><summary>${esc(p.label)} · ${count(p.count)} 个文件</summary>
+    <pre>${esc(p.files.join('\n'))}${p.files.length<p.count?'\n… 仅展示前 80 个文件':''}</pre></details>
+    ${button('patch:'+esc(p.key),'查看差异','arrow','quiet',!here)}</div>`).join('')}
+    ${r.recoveryNotice?`<small class="invalid">${esc(r.recoveryNotice)}</small>`:''}</div>`
+}
+async function openPatch(key) {
+  const r=selected||state.current
+  const {text,truncated}=await api('patch',{id:r.id,key})
+  const lines=text.split('\n').map(line=>{
+    const cls=line.startsWith('+')?'add':line.startsWith('-')?'remove':line.startsWith('@@')?'chunk':''
+    return cls?`<span class="${cls}">${esc(line)}</span>`:esc(line)
+  })
+  modal('本轮代码差异',`<small>${esc(r.products.find(p=>p.key===key)?.label)} · 对比原基线 ${esc(r.revision?.slice(0,8))}</small>
+    <pre class="transcript diff">${lines.join('\n')}</pre>
+    ${truncated?'<small>预览已截断，沿用时会应用完整补丁。</small>':''}`,button('cancel','返回任务',null,'primary'),'patch-form')
+}
 function report(r) {
   return `<section class="panel report">
     <div class="panelhead">${badge(r.status)}<strong>${taskType(r)} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
     <p class="task">${esc(r.task)}</p>
+    ${r.parentId?`<div class="row"><div class="grow"><small>本轮补充 · ${r.inherited==='none'?'仅需求和反馈':'沿用改动'}</small><p class="task">${esc(r.adjustment)}</p></div>
+    ${button('record:'+r.parentId,'查看上一轮','arrow','quiet')}</div>`:''}
     <div class="phases">${stageList(r)}</div>
+    ${recoveryPanel(r)}
     <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
     ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stageName(r,s.phase)}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
@@ -107,7 +137,8 @@ async function updateLiveReply(force=false) {
     if(!visiblePane(form)) return
     const live=['queued','running'].includes(s.status)
     const heading=`<div class="row reply-heading">${badge(s.status)}<small>${esc(s.model)} · ${usage([s]).text} tokens</small></div>`
-    const question=bubble('我的问题',r.task,r.started,'question')
+    const question=bubble('我的问题',r.task,r.started,'question')+
+      (r.adjustment?bubble('本轮补充',r.adjustment,r.started,'question'):'')
     const assignment=s.assignment?bubble('本次分工',s.assignment,s.started,'assignment'):''
     const body=transcript(messages,s.name,live)
     const note=notice || (live?'正在接收公开回复…':'')

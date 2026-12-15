@@ -109,6 +109,62 @@ namespace AgentDeck
             Console.WriteLine("PASS combined receipt totals, missing data, no double counting, refresh and workspace privacy");
         }
 
+        static void CheckImport(string root)
+        {
+            string repo = Directory.CreateDirectory(Path.Combine(root, "migration sample")).FullName;
+            var profile = DesktopProfile.Resolve(new[] { "--project", repo }, root);
+            Directory.CreateDirectory(profile.Home);
+            Json.Save(Path.Combine(profile.Home, "project.json"), new { repo });
+            var source = Path.Combine(root, "AgentDeckDesktop");
+            var history = Directory.CreateDirectory(Path.Combine(source, "history")).FullName;
+            const string id = "20260511-102015-abcdef";
+            var result = Path.Combine(source, "work", id, "result");
+            var token = CancellationToken.None;
+            Processes.Git(repo, token, "init", "-q", "-b", "main");
+            Processes.Git(repo, token, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base");
+            Processes.Git(repo, token, "worktree", "add", "-b", "codex/deck-" + id, result, "HEAD");
+            File.WriteAllText(Path.Combine(result, "旧文件.txt"), "preserved");
+            Processes.Git(result, token, "add", "-A");
+            bool stopped = false;
+            try { ImportDesktopHistory.Import(source, profile, true); }
+            catch (InvalidOperationException) { stopped = true; }
+            Check(stopped && !Directory.Exists(Path.Combine(profile.Home, "history")), "Imported active work");
+            var original = new {
+                id, repo, task = "sample", path = result, branch = "codex/deck-" + id,
+                revision = Processes.Git(result, token, "rev-parse", "HEAD"),
+                status = "blocked", stage = "finish", started = "2026-05-11T10:20:15+08:00", ended = "2026-05-11T10:22:23+08:00",
+                steps = new object[] {
+                    new { phase = "environment", model = "本地校验", metered = true, tokens = 0, status = "done" },
+                    new { phase = "review", model = "fixture", metered = true, tokens = 30, input = 20, output = 10,
+                        result = "please revise", status = "blocked" }
+                }
+            };
+            var file = Path.Combine(history, id + ".json");
+            Json.Save(file, original);
+            Json.Save(Path.Combine(history, "other.json"), new { repo = "other" });
+            Check(ImportDesktopHistory.Import(source, profile, false) == 2 && !Directory.Exists(Path.Combine(profile.Home, "recovery")), "Preview wrote data");
+            Check(ImportDesktopHistory.Import(source, profile, true) == 2, "Missing import");
+            Check(ImportDesktopHistory.Import(source, profile, true) == 0, "Duplicate import");
+            var usage = Path.Combine(profile.Home, "usage", id + ".json");
+            var receipt = Json.Read<Receipt>(File.ReadAllText(usage));
+            Check(receipt.date == "2026-05-11" && receipt.meters.Length == 1 && receipt.meters[0].tokens == 30, "Lost usage details");
+            Check(File.ReadAllText(file) == Json.Encode(original), "Changed source");
+            using (var host = new ConsoleHost(profile.Home, repo))
+            {
+                host.PinProject(repo);
+                var run = Json.Read<Run>(host.Handle("/continuation", Json.Encode(new { id })));
+                Check(run.products.Count == 1 && run.products[0].files[0] == "旧文件.txt", "Lost patch " + run.recoveryNotice);
+                Recovery.Configure(profile.Home, new Run { repo = repo }, run, "result", "fix");
+                Check(host.Handle("/replies", Json.Encode(new { id, step = 1 })).Contains("please revise"), "Missing review");
+            }
+            File.WriteAllText(usage, "different");
+            stopped = false;
+            try { ImportDesktopHistory.Import(source, profile, true); }
+            catch (InvalidOperationException) { stopped = true; }
+            Check(stopped && File.ReadAllText(usage) == "different", "Overwrote another receipt");
+            Console.WriteLine("PASS pending import guard, project filter, review, patch, dated usage, duplicate and collision protection");
+        }
+
         public static void Main()
         {
             string root = Path.Combine(Path.GetTempPath(), "deck-profiles-" + Guid.NewGuid().ToString("N"));
@@ -145,6 +201,7 @@ namespace AgentDeck
             Check(!Directory.Exists(global.Home), "Invalid input touched global data");
             CheckStorage(global, a, b);
             CheckTotals(global, a, b);
+            CheckImport(root);
             Check(Directory.GetFileSystemEntries(path).Length == 0 && Directory.GetFileSystemEntries(other).Length == 0,
                 "Opened project was modified");
             Console.WriteLine("PASS default data, named projects, single-instance isolation, malformed or missing paths");

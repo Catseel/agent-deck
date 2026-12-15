@@ -80,7 +80,13 @@ namespace AgentDeck
         public static string Git(string cwd, CancellationToken token, params string[] args)
         {
             token.ThrowIfCancellationRequested();
-            using (var p = Start(Find("git.exe"), cwd, args))
+            return GitWith(null, cwd, token, args);
+        }
+
+        public static string GitWith(IDictionary<string,string> vars, string cwd, CancellationToken token, params string[] args)
+        {
+            token.ThrowIfCancellationRequested();
+            using (var p = StartWith(vars, Find("git.exe"), cwd, args))
             using (token.Register(() => Kill(p)))
             {
                 p.StandardInput.Close();

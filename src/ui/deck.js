@@ -77,14 +77,15 @@ async function openSaved(id,isDraft) {
     await api('project',{repo:item.repo})
     await sync(true)
   }
-  newTask(item.task,item.reader,isDraft?id:'')
+  const prior=isDraft && item.parentId?await api('continuation',{id:item.parentId}):null
+  newTask(item.task,item.reader,isDraft?id:'',prior,item.adjustment,item.inherited)
 }
 function historyPage() {
   if (selected) return `<div class="row filter-row">${button('back','返回任务管理',null,'quiet')}${button('repeat:'+selected.id,'复用任务','copy','',state.busy)}</div>`+report(selected)+activity(selected)
   const run=state.current?.status==='running'?state.current:null
   let rows=boardFilter==='all'||boardFilter==='draft'?state.drafts.map(d=>`<div class="draft-row">
     <button class="record" data-do="resume:${d.id}"><span class="badge idle"><i></i>草稿</span>
-    <span class="grow"><strong class="truncate">${esc(d.task)}</strong><small class="truncate">${taskType(d)} · ${esc(d.repo)}</small></span>
+    <span class="grow"><strong class="truncate">${esc(d.adjustment||d.task)}</strong><small class="truncate">${taskType(d)} · ${esc(d.repo)}</small></span>
     <small>${shortDate(d.saved)}</small>${icon('edit',16)}</button>${button('discard:'+d.id,'删除',null,'quiet')}</div>`).join(''):''
   rows+=state.history.filter(r=>boardFilter==='all'||(boardFilter==='done'&&r.status==='done')||(boardFilter==='attention'&&r.status!=='done')).map(r=>
     `<button class="record" data-do="record:${r.id}">${badge(r.status)}

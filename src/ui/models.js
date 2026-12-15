@@ -263,6 +263,11 @@ function canRun(agents) {
 
 function refreshLaunch() {
   const form=$('launch'), id=form.elements.reader.value
+  const selection=form.elements.inherited
+  if(selection) {
+    for(const option of selection.options) option.disabled=!!id && option.value!=='none'
+    if(id) selection.value='none'
+  }
   const lead=id==='@lead'
   $('lead-opt').hidden=!lead
   if (!lead) form.elements.allowDevelopment.checked=false
@@ -283,22 +288,39 @@ function refreshLaunch() {
   if ($('launch-scan')) $('launch-scan').textContent=scanSummary()
 }
 
-function newTask(draft=savedDraft, reader='', draftId='') {
+function revisionFields(prior,adjustment,inherited) {
+  const products=prior.products||[]
+  const options=products.map(p=>[p.key,p.label+' · '+count(p.count)+' 个文件'])
+  if(products.length>1) options.unshift(['all','全部改动 · '+products.length+' 份补丁'])
+  options.push(['none','只带入需求和反馈'])
+  const choice=inherited||products.find(p=>p.key==='result')?.key||options[0][0]
+  const feedback=prior.outcome||prior.steps.find(s=>s.status==='failed')?.detail||'暂无最终报告'
+  return `<input type="hidden" name="parentId" value="${esc(prior.id)}">
+    <div class="revision"><small>接续 ${shortDate(prior.started)} 的任务 · 原工作区保持不变</small>
+      <details><summary>查看上轮反馈</summary><pre>${esc(feedback)}</pre></details></div>
+    <label>本轮补充要求<textarea name="adjustment" maxlength="4000" rows="3" required placeholder="例如，保留现有改动，按审核意见修复权限校验并补充回归测试。">${esc(adjustment)}</textarea></label>
+    <label>沿用上轮成果<select name="inherited">${options.map(([key,label])=>
+      `<option value="${esc(key)}" ${choice===key?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
+    ${products.length?'<small>选择团队开发可沿用代码。补丁冲突时会停止，你可以回到原任务重新选择。</small>':''}`
+}
+
+function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='') {
   if(!state.project) return projectEditor(true,draft,reader)
   const people=state.team.agents.filter(a=>a.enabled)
   const missingReader=reader && reader!=='@lead' && !people.some(a=>a.id===reader)
-  modal(draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
+  modal(prior?'继续修复':draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned||prior?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
     <p class="repo-name">${esc(state.project)}</p><small id="repo-result">正在验证项目目录…</small></div>
     <div class="launch-status"><small id="launch-scan">${esc(scanSummary())}</small>${button('nav:settings','环境详情','arrow','quiet')}</div>
     <input type="hidden" name="repo" value="${esc(state.project)}"><input type="hidden" name="id" value="${esc(draftId)}">
+    ${prior?revisionFields(prior,adjustment,inherited):''}
     <label>协作方式<select name="reader"><option value="">团队开发 · 分工、集成与双重审核</option>
       <option value="@lead" ${reader==='@lead'?'selected':''}>交给主控 · 直接答复或按需分工</option>
       ${missingReader?'<option value="_inactive" disabled selected>原成员已停用或删除，请重新选择</option>':''}
       ${people.map(a=>`<option value="${a.id}" ${reader===a.id?'selected':''}>只读分析 · ${esc(a.name)}</option>`).join('')}</select></label>
     <div id="lead-opt" hidden><label class="inline"><input type="checkbox" name="allowDevelopment">允许主控在独立工作树开发（仅本次）</label></div>
-    <label>任务与验收要求<textarea name="task" required maxlength="16000" rows="5" placeholder="描述要解决的问题、允许改动的范围和验证方式…">${esc(draft)}</textarea></label>
+    <label>${prior?'原任务与验收要求（可修改）':'任务与验收要求'}<textarea name="task" required maxlength="16000" rows="${prior?3:5}" placeholder="描述要解决的问题、允许改动的范围和验证方式…">${esc(draft)}</textarea></label>
     <small id="launch-ready" class="invalid"></small><div class="notice" id="routing"></div>`,
-    button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>启动任务</button>', 'launch')
+    button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>'+(prior?'启动新一轮':'启动任务')+'</button>', 'launch')
   const result=$('repo-result'), expected=state.project
   $('launch').elements.reader.onchange=refreshLaunch
   $('launch').elements.allowDevelopment.onchange=refreshLaunch

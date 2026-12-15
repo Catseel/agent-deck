@@ -92,10 +92,15 @@ namespace AgentDeck
 
         public void TaskRun(Run r)
         {
-            Save(r.id, r.repo, "task", r.steps.Where(s => s.attempted).Select(s => new Meter {
+            Save(r.id, r.repo, "task", TaskMeters(r));
+        }
+
+        internal static Meter[] TaskMeters(Run r)
+        {
+            return r.steps.Where(s => s.attempted).Select(s => new Meter {
                 agent = s.id, name = s.name, provider = s.provider, model = s.model, input = s.input, output = s.output,
                 cached = s.cached, tokens = s.tokens, metered = s.metered, partial = s.partial
-            }).ToArray());
+            }).ToArray();
         }
 
         public void Setup(string id, string path, Agent a, SetupState s)
