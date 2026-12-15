@@ -123,7 +123,9 @@ namespace AgentDeck
         public bool allowDevelopment, lowMemory;
         public string parentId = "", adjustment = "", inherited = "", recoveryNotice = "";
         public List<WorkProduct> products = new List<WorkProduct>();
-        public string priorInstructions = "";
+        public string priorInstructions = "", originalTask = "", reviewContext = "", rootId = "";
+        public bool autoPublish = true;
+        public string commit = "", pullRequest = "", publication = "", reviewedTree = "";
         internal string priorReport = "";
         internal string[] carry = new string[0];
         public string started = DateTime.Now.ToString("o"), ended;
@@ -140,7 +142,7 @@ namespace AgentDeck
         }
         public object Brief()
         {
-            return new { id, repo, reader, parentId, task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, Tokens };
+            return new { id, repo, reader, parentId, rootId, files = products.Sum(x => x.count), subject = Json.Clip(String.IsNullOrEmpty(originalTask) ? task : originalTask, 100), task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, Tokens };
         }
     }
 }

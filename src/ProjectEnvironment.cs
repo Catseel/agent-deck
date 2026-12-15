@@ -41,20 +41,64 @@ namespace AgentDeck
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");
         }
 
-        public ProjectEnvironment(string home, string repo, object gate)
+        public ProjectEnvironment(string home, string repo, object gate, string localRoot = null)
         {
             this.gate = gate;
             this.repo = repo;
             directory = Path.Combine(home, "env", Hash(repo.ToUpperInvariant()).Substring(0, 16));
             file = Path.Combine(directory, "state.json");
             State = new SetupState();
-            if (!File.Exists(file)) return;
+            if (!File.Exists(file))
+            {
+                Discover(home, localRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                return;
+            }
             try
             {
                 State = Json.Read<SetupState>(File.ReadAllText(file)) ?? new SetupState();
                 if (Running) Fail("上次初始化中断，请重试。", "stopped");
             }
             catch (Exception) { State = new SetupState { status = "failed", detail = "环境记录无法读取，请重新初始化。" }; }
+        }
+
+        // Other editions keep their own task data. Only borrow an initialized, matching
+        // project cache. Never run commands taken from a different project's settings.
+        void Discover(string home, string local)
+        {
+            if (String.IsNullOrEmpty(repo) || !Directory.Exists(repo)) return;
+            var key = Hash(repo.ToUpperInvariant());
+            var studio = Path.Combine(local, "AgentDeckStudio");
+            var candidates = new[] { Path.Combine(studio, "projects", key.Substring(0, 32)), studio,
+                Path.Combine(local, "AgentDeckDesktop"), Path.Combine(local, "AgentDeck") };
+            foreach (var candidate in candidates)
+            {
+                if (String.Equals(home, candidate, StringComparison.OrdinalIgnoreCase)) continue;
+                var source = Path.Combine(candidate, "env", key.Substring(0, 16));
+                var record = Path.Combine(source, "state.json");
+                if (!File.Exists(record)) continue;
+                try
+                {
+                    var config = Json.Read<Map>(File.ReadAllText(Path.Combine(candidate, "project.json")));
+                    if (!String.Equals(config.Str("repo"), repo, StringComparison.OrdinalIgnoreCase)) continue;
+                    var shared = Json.Read<SetupState>(File.ReadAllText(record));
+                    if (shared.status != "ready" || !shared.planned || !EnvironmentTools.CacheIntact(shared, source, local)) continue;
+                    var token = CancellationToken.None;
+                    var refs = Processes.Git(repo, token, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/heads/main");
+                    var rev = refs.Contains("refs/remotes/origin/main") ? "refs/remotes/origin/main" :
+                        refs.Contains("refs/heads/main") ? "refs/heads/main" : "HEAD";
+                    string[] manifests;
+                    if (Fingerprint(repo, rev, token, out manifests) != shared.fingerprint ||
+                        shared.projects.Any(x => !manifests.Contains(x) || !x.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))) continue;
+                    shared.tokens = shared.input = shared.output = shared.cached = 0;
+                    shared.metered = shared.attempted = shared.partial = false;
+                    shared.log = new string[0];
+                    Directory.CreateDirectory(directory);
+                    State = shared;
+                    Progress("已匹配同项目的本机缓存 · 启动时离线校验并准备独立依赖");
+                    return;
+                }
+                catch (Exception) { /* Try other installed editions. Never modify their profiles. */ }
+            }
         }
 
         void Progress(string message)
@@ -251,7 +295,17 @@ namespace AgentDeck
                     throw new InvalidOperationException("依赖清单或测试入口已变化，请重新初始化。");
                 }
                 var tools = new EnvironmentTools(State, directory, null, token);
-                return tools.Attach(path, check);
+                var attached = tools.Attach(path, check);
+                if (check && !File.Exists(file))
+                {
+                    lock (gate)
+                    {
+                        State.revision = revision;
+                        Progress("已验证并复用同一项目的本机环境，无需重新初始化");
+                        Json.Save(file, State);
+                    }
+                }
+                return attached;
             }
             catch (Exception ex)
             {

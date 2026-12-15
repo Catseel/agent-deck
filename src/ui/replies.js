@@ -24,6 +24,7 @@ function stageList(run) {
     names.push('environment','plan','develop','integrate','review','finish')
   else if(run.reader!=='@lead') names.push('inspect')
   else if(run.steps.some(s=>s.phase==='consult') || run.stage==='consult') names.push('consult','synthesis')
+  if(run.stage==='publish') names.push('publish')
   const active=names.indexOf(run.stage)
   return names.map((k,i)=>{
     const needsWork=run.steps.some(s=>s.phase===k && ['blocked','failed','stopped'].includes(s.status))
@@ -41,6 +42,7 @@ function recoveryPanel(r) {
   return `<div class="recovery">
     <div class="row"><div class="grow"><strong>${products.length?'已保留本轮改动和阶段报告':'已保留本轮记录'}</strong>
     <small>${here?'补充要求后另开一轮，原记录和工作区保持不变。':'请先切换到来源项目。'}</small></div>
+    ${r.stage==='publish' && r.autoPublish && !r.pullRequest?button('retry-publish:'+r.id,'仅重试发布','git','',state.busy||!here):''}
     ${button('refine:'+r.id,'继续修复','edit','primary',state.busy||!here)}</div>
     ${products.map(p=>`<div class="product"><details><summary>${esc(p.label)} · ${count(p.count)} 个文件</summary>
     <pre>${esc(p.files.join('\n'))}${p.files.length<p.count?'\n… 仅展示前 80 个文件':''}</pre></details>
@@ -65,6 +67,9 @@ function report(r) {
     ${r.parentId?`<div class="row"><div class="grow"><small>本轮补充 · ${r.inherited==='none'?'仅需求和反馈':'沿用改动'}</small><p class="task">${esc(r.adjustment)}</p></div>
     ${button('record:'+r.parentId,'查看上一轮','arrow','quiet')}</div>`:''}
     <div class="phases">${stageList(r)}</div>
+    ${r.publication?`<div class="notice"><strong>${esc(r.publication)}</strong>
+      ${r.pullRequest?button('copy-pr','复制 PR 链接','copy','quiet'):''}
+      ${r.commit?`<small>提交 ${esc(r.commit.slice(0,12))}</small>`:''}</div>`:''}
     ${recoveryPanel(r)}
     <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}

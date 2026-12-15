@@ -102,7 +102,7 @@ class FakeCodex
                     }
                     else
                     {
-                        bool fail = (task.Contains("BLOCK") && task.Contains("只读评估")) ||
+                        bool fail = (task.Contains("用户需求\nBLOCK") && task.Contains("只读评估")) ||
                             (task.Contains("REJECT") && !task.Contains("FIX_REVIEW") && task.Contains("只读审核"));
                         result = json.Serialize(new { pass = !fail, summary = fail ? "fixture rejected" : "fixture passed" });
                     }

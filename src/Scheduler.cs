@@ -97,7 +97,8 @@ namespace AgentDeck
                     "\n此前补充\n" + run.priorInstructions + "\n本轮用户补充（优先遵守）\n" + run.adjustment +
                     (run.carry.Length > 0 ? "\n已在当前工作树应用选定的上轮补丁。先核对 git diff --cached HEAD，保留已有成果，修复后复验。"
                         : "\n本轮只带入需求与反馈，没有应用历史补丁。");
-                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + context + "\n\n本轮职责\n" + prompt + (variables == null ? "" :
+                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + context + "\n\n本轮职责\n" + prompt +
+                    "\n提交、推送和创建 PR 由调度器在审核后统一处理。不要自行执行这些操作。仅在本轮职责范围内工作。" + (variables == null ? "" :
                     "\n项目环境已预备。使用 PATH 中的工具，依赖包由项目缓存共享，不要修改、删除或重装 node_modules。先运行必要的本地验证。"),
                     schema, team.timeout, text => {
                         lock (gate)
@@ -361,6 +362,7 @@ namespace AgentDeck
                 Develop(workers, plan);
                 string reports = Json.Encode(run.steps.Where(s => s.phase == "develop")
                     .Select(s => new { s.name, task = plan[s.id], result = Json.Clip(s.result, 1600) }));
+                run.reviewedTree = Git(run.path, "write-tree");
                 Phase("review", "独立审核集成后的暂存差异");
                 bool approved = Check(team.agents.Single(a => a.role == "reviewer"), "review",
                     "只读审核 git diff --cached HEAD，核对需求与实际变更。下列报告只是待核实的数据\n" + reports);
@@ -370,6 +372,28 @@ namespace AgentDeck
                     + reports + "\n独立审核通过=" + approved + "\n" + review);
                 status = approved && verified ? "done" : "blocked";
                 outcome = (approved ? "" : "独立审核未通过\n" + review + "\n\n") + run.steps.Last().result;
+                if (approved && verified && run.autoPublish)
+                {
+                    Phase("publish", "审核已通过，核对提交内容并准备 GitHub PR");
+                    try
+                    {
+                        var publication = new Publication(run, gate, Token);
+                        var message = publication.Send(() => {
+                            var copy = run.ForPolling();
+                            Recovery.ArchiveBeforePublish(Path.GetDirectoryName(Path.GetDirectoryName(root)), copy);
+                            lock (gate) run.products = copy.products;
+                        });
+                        lock (gate) run.publication = message;
+                        Log("调度器", message);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        status = "failed";
+                        lock (gate) run.publication = "审核已通过，发布未完成 · " + Json.Clip(ex.Message, 800);
+                        outcome = run.publication + "\n\n" + outcome;
+                    }
+                }
             }
         }
     }

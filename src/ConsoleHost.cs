@@ -11,6 +11,7 @@ namespace AgentDeck
     public sealed class Draft
     {
         public string id, task, repo, reader, saved, parentId, adjustment, inherited;
+        public bool autoPublish = true;
     }
 
     sealed class ConsoleHost : IDisposable
@@ -180,7 +181,7 @@ namespace AgentDeck
                 Json.Require(req.Str("repo") == project && project != "", "请确认当前项目目录");
                 var adjustment = req.Str("adjustment").Trim();
                 Json.Require(adjustment.Length <= 4000, "补充要求最多 4000 字");
-                next.Insert(0, new Draft { parentId = req.Str("parentId"), adjustment = adjustment, inherited = req.Str("inherited"), id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
+                next.Insert(0, new Draft { autoPublish = !Object.Equals(req.Get("autoPublish"), false), parentId = req.Str("parentId"), adjustment = adjustment, inherited = req.Str("inherited"), id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
                     reader = req.Str("reader"), task = text, saved = DateTime.Now.ToString("o") });
             }
             Json.Save(draftFile, next);
@@ -238,6 +239,21 @@ namespace AgentDeck
         {
             var run = FindRecord(id).WithProducts(home, project);
             Json.Require(Recovery.Eligible(run), "仅未完成的任务可以继续修复");
+            // Read explicit parent links from older histories. Never infer the source from date or list position.
+            var cursor = run;
+            var visited = new System.Collections.Generic.HashSet<string> { run.id };
+            while (!String.IsNullOrEmpty(cursor.parentId) && visited.Add(cursor.parentId) && visited.Count <= 64)
+            {
+                Run parent;
+                try { parent = FindRecord(cursor.parentId).Read(); }
+                catch (Exception) { break; }
+                if (parent.repo != run.repo) break;
+                if (String.IsNullOrEmpty(run.reviewContext)) run.reviewContext = Recovery.Review(parent);
+                if (String.IsNullOrEmpty(run.originalTask)) run.originalTask = parent.originalTask;
+                cursor = parent;
+            }
+            if (String.IsNullOrEmpty(run.originalTask)) run.originalTask = cursor.task;
+            if (String.IsNullOrEmpty(run.rootId)) run.rootId = cursor.id;
             return run;
         }
 
@@ -256,6 +272,9 @@ namespace AgentDeck
             Json.Require(task.Length > 0 && task.Length <= 16000, "请输入 1 至 16000 字的任务描述");
             var next = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
             string parent = request.Str("parentId");
+            next.autoPublish = !Object.Equals(request.Get("autoPublish"), false);
+            if (parent == "" && reader == "" && System.Text.RegularExpressions.Regex.IsMatch(task, @"(上一[条轮次个]|上次|上轮).{0,24}(审核|没[有能]*通过|未通过|修复)|继续修复上"))
+                throw new InvalidOperationException("请选择要接续的任务，核对原需求和文件数后再启动。");
             if (parent != "")
                 Recovery.Configure(home, next, Previous(parent), request.Str("inherited"), request.Str("adjustment").Trim());
             var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
@@ -282,6 +301,55 @@ namespace AgentDeck
                     try { Json.Save(file, current); }
                     catch (Exception ex) { file = null; warning = "记录保存失败 · " + ex.Message; }
                     records.Insert(0, new HistoryRecord(current, file));
+                    if (records.Count > 30) records.RemoveAt(30);
+                    stop.Dispose();
+                    stop = null;
+                }
+            });
+        }
+
+        void RetryPublish(string id)
+        {
+            Json.Require(!Busy, "请等待当前任务结束");
+            var item = Previous(id);
+            Json.Require(item.stage == "publish" && item.autoPublish && String.IsNullOrEmpty(item.pullRequest)
+                && item.path == Path.Combine(home, "work", item.id, "result")
+                && System.Text.RegularExpressions.Regex.IsMatch(item.reviewedTree, @"\A[a-f0-9]{40,64}\z"),
+                "仅可重试本项目已通过审核但发布中断的任务");
+            Json.Require(Processes.Git(project, shutdown.Token, "rev-parse", "--path-format=absolute", "--git-common-dir") ==
+                Processes.Git(item.path, shutdown.Token, "rev-parse", "--path-format=absolute", "--git-common-dir"), "结果工作树不属于此项目");
+            stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+            item.status = "running";
+            item.publication = "正在重新核对已审核的工作树";
+            item.ended = null;
+            current = item;
+            job = Task.Run(() => {
+                var status = "failed";
+                string result;
+                try
+                {
+                    result = new Publication(item, gate, stop.Token).Send(() => {
+                        if (item.products.Count != 0) return;
+                        var copy = item.ForPolling();
+                        Recovery.ArchiveBeforePublish(home, copy);
+                        lock (gate) item.products = copy.products;
+                    });
+                    status = String.IsNullOrEmpty(item.pullRequest) ? "failed" : "done";
+                }
+                catch (OperationCanceledException) { status = "stopped"; result = "已停止发布"; }
+                catch (Exception ex) { result = "发布未完成 · " + Json.Clip(ex.Message, 800); }
+                lock (gate)
+                {
+                    item.status = status;
+                    item.ended = DateTime.Now.ToString("o");
+                    item.publication = result;
+                    item.outcome = item.steps.Where(s => s.phase == "finish").Select(s => s.result).LastOrDefault() ?? result;
+                    item.log.Insert(0, new Entry { actor = "调度器", text = result });
+                    var path = Path.Combine(history, item.id + ".json");
+                    try { Json.Save(path, item); }
+                    catch (Exception ex) { path = null; warning = "发布结果保存失败 · " + ex.Message; }
+                    records.RemoveAll(r => r.Id == item.id);
+                    records.Insert(0, new HistoryRecord(item, path));
                     if (records.Count > 30) records.RemoveAt(30);
                     stop.Dispose();
                     stop = null;
@@ -418,6 +486,7 @@ namespace AgentDeck
                         Json.Save(config, fresh);
                         team = fresh;
                         break;
+                    case "/retry-publish": RetryPublish(Json.Read<Map>(body).Str("id")); break;
                     case "/start": Start(Json.Read<Map>(body)); break;
                     case "/stop": if (stop != null) stop.Cancel(); break;
                     case "/check": Probe(); break;

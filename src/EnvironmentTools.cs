@@ -51,6 +51,32 @@ namespace AgentDeck
             }
         }
 
+        internal static bool CacheIntact(SetupState state, string source, string local)
+        {
+            if (state.projects.Length != 0 && state.sdk == null) return false;
+            if (state.sdk != null)
+            {
+                var choices = new List<string> { Path.Combine(local, "AgentDeckTools", "dotnet-10"),
+                    Environment.GetEnvironmentVariable("DOTNET_ROOT"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet") };
+                try { choices.Add(Path.GetDirectoryName(Processes.Find("dotnet.exe"))); } catch (FileNotFoundException) {}
+                if (!choices.Contains(state.dotnetRoot, StringComparer.OrdinalIgnoreCase) || String.IsNullOrEmpty(state.dotnetRoot)
+                    || !Regex.IsMatch(state.sdk, @"\A10\.0\.\d+\z") || !File.Exists(Path.Combine(state.dotnetRoot, "sdk", state.sdk, "MSBuild.dll"))
+                    || !Directory.Exists(state.nuget) || state.packages.Any(p => p.Contains("..") || Path.IsPathRooted(p)
+                        || !File.Exists(Path.Combine(state.nuget, p, ".nupkg.metadata")))) return false;
+            }
+            else if (state.dotnetRoot != null) return false;
+            if (state.frontend == null) return state.bin == null && state.cli == null;
+            if ((state.frontend != "." && state.frontend != "frontend") ||
+                !Regex.IsMatch(state.pnpm ?? "", @"\A\d+\.\d+\.\d+\z")) return false;
+            var roots = new[] { Path.Combine(local, "AgentDeckTools", "pnpm", state.pnpm),
+                Path.Combine(local, "pnpm", ".tools", "pnpm", state.pnpm),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") };
+            return roots.Any(r => String.Equals(state.cli, Path.Combine(r, @"node_modules\pnpm\bin\pnpm.cjs"), StringComparison.OrdinalIgnoreCase))
+                && File.Exists(state.cli) && Path.GetFullPath(state.bin).StartsWith(source + "\\", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(Path.Combine(state.bin, "pnpm.cmd")) && Directory.Exists(state.modules)
+                && state.commands.All(x => File.Exists(Path.Combine(state.modules, ".bin", x + ".cmd")));
+        }
+
         void Variables()
         {
             var path = new List<string>();

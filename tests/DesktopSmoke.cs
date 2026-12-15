@@ -226,7 +226,10 @@ class DesktopSmoke
         await Eval("document.querySelector('.recovery button').click()");
         await Expect("document.querySelector('#repo-result.ready') && $('launch').elements.inherited.value==='result'");
         await Eval("$('launch').elements.adjustment.value='保留已完成的两个文件，按照审核意见修复接口超时的提示，并重新执行回归测试。';");
+        Console.WriteLine("Source selection " + await Eval("[$('task-source')?.value,selected?.id,$('launch').elements.autoPublish?.checked,document.querySelector('.revision pre')?.textContent.slice(0,85)]"));
+        await Expect("$('task-source').value===selected.id && $('launch').elements.autoPublish.checked && document.querySelector('.revision pre').textContent.includes('fixture rejected')");
         await Capture("desktop-refine");
+        await Capture("desktop-source-publish");
         await Eval("$('launch').querySelector('[value=draft]').click()");
         await Expect("!dialog.open && state.drafts.length===1 && state.drafts[0].parentId===state.current.id");
         await Eval("document.querySelector('.draft-row .record').click()");

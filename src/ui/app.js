@@ -8,7 +8,7 @@ sessionStorage.deck = key
 history.replaceState(null, '', '/')
 let state, selected = null, view = 'dashboard', timer, flashTimer, offline = false
 const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化'}
-const stages = {waiting:'等待其他窗口',prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核'}
+const stages = {waiting:'等待其他窗口',prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核',publish:'提交 PR'}
 const statuses = {running:'执行中', done:'已完成', failed:'失败', blocked:'未通过', stopped:'已停止', queued:'等待中', idle:'待命', off:'已停用'}
 const pages = {dashboard:'总览', team:'Agent 管理', models:'模型中心', history:'任务管理', settings:'配置与迁移', usage:'Token 用量'}
 const paths = {
@@ -300,6 +300,13 @@ document.addEventListener('click', async e=>{
       break
     case 'cancel': dialog.close(); break
     case 'task': newTask(); break
+    case 'retry-publish':
+      await api('retry-publish',{id})
+      selected=null
+      view='dashboard'
+      await sync(true)
+      break
+    case 'copy-pr': await navigator.clipboard.writeText((selected||state.current).pullRequest); info('PR 地址已复制'); break
     case 'patch': await openPatch(id); break
     case 'refine': {
       const r=await api('continuation',{id})
@@ -362,6 +369,7 @@ document.addEventListener('submit',async e=>{
     await save({...state.team, ...Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v)]))})
   } else if(e.target===$('launch')) {
     const draft=e.submitter?.value==='draft'
+    data.autoPublish=data.autoPublish==='on'
     data.allowDevelopment=data.reader==='@lead' && data.allowDevelopment==='on' && !draft
     if(!draft && $('launch-button').disabled) return
     if (e.target.dataset.submitting) return

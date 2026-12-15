@@ -127,11 +127,28 @@ namespace AgentDeck
             }
         }
 
+        public static string Review(Run run)
+        {
+            var review = String.Join("\n\n", run.steps.Where(s => (s.phase == "review" || s.phase == "finish") &&
+                !String.IsNullOrWhiteSpace(s.result)).Select(s => s.name + " · " + s.status + "\n" + s.result));
+            return review.Length != 0 ? review : run.reviewContext ?? "";
+        }
+
+        public static void ArchiveBeforePublish(string home, Run run)
+        {
+            var folder = Folder(home, run.id);
+            Directory.CreateDirectory(folder);
+            Snapshot(run, folder, run.path, "result", "已审核改动");
+        }
+
         public static void Configure(string home, Run next, Run previous, string selection, string note)
         {
             Json.Require(Eligible(previous) && String.Equals(previous.repo, next.repo, StringComparison.OrdinalIgnoreCase),
                 "请从当前项目未完成的任务继续");
             Json.Require(note.Length > 0 && note.Length <= 4000, "请补充 1 至 4000 字的调整要求");
+            if (String.IsNullOrEmpty(selection))
+                selection = previous.products.Any(p => p.key == "result") ? "result" :
+                    previous.products.Count > 1 ? "all" : previous.products.Count == 1 ? previous.products[0].key : "none";
             Json.Require(selection == "none" || previous.products.Any(p => p.key == selection) ||
                 (selection == "all" && previous.products.Count > 1), "请明确选择要沿用的成果");
             var patches = new List<string>();
@@ -146,16 +163,23 @@ namespace AgentDeck
             }
             next.carry = patches.ToArray();
             next.parentId = previous.id;
+            next.rootId = String.IsNullOrEmpty(previous.rootId) ? previous.id : previous.rootId;
+            next.originalTask = String.IsNullOrEmpty(previous.originalTask) ? previous.task : previous.originalTask;
+            next.reviewContext = Review(previous);
             next.adjustment = note;
             next.inherited = selection;
             next.priorInstructions = (previous.priorInstructions + "\n" + previous.adjustment).Trim();
             if (next.priorInstructions.Length > 6000)
                 next.priorInstructions = next.priorInstructions.Substring(next.priorInstructions.Length - 6000);
-            var reports = previous.steps.Where(s => s.phase == "review" || s.phase == "finish" || s.phase == "develop" || s.status == "failed")
+            var reports = previous.steps.Where(s => s.phase == "develop" || s.status == "failed")
                 .OrderByDescending(s => s.status == "failed" || s.status == "blocked")
                 .ThenByDescending(s => s.phase == "review" || s.phase == "finish")
                 .Select(s => s.name + " · " + s.status + "\n" + Json.Clip(String.IsNullOrWhiteSpace(s.result) ? s.detail ?? "" : s.result, 1100));
-            next.priorReport = Json.Clip(previous.stage + "\n" + previous.outcome, 3600) + "\n" + Json.Clip(String.Join("\n", reports), 4500);
+            next.priorReport = (next.originalTask == next.task ? "" : "原始需求\n" + next.originalTask + "\n") +
+                "来源任务 " + previous.id + "，原始任务 " + next.rootId +
+                "\n最近的代码审核与总管意见（保留原文）\n" + next.reviewContext +
+                (previous.stage == "finish" && next.reviewContext.Length > 0 ? "" : "\n上轮状态\n" + Json.Clip(previous.stage + "\n" + previous.outcome, 3600)) +
+                "\n开发报告摘要\n" + Json.Clip(String.Join("\n", reports), 4500);
         }
     }
 }

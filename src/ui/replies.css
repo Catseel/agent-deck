@@ -20,6 +20,14 @@
 .recovery pre,.revision pre {white-space:pre-wrap;max-height:190px;overflow:auto;overflow-wrap:anywhere;font:inherit;line-height:1.6}
 .revision {margin:14px 0;padding:12px 14px;border-radius:10px;background:#f8f7ff;overflow-wrap:anywhere}
 .revision small {display:block}
+.revision strong {display:block;margin-top:5px}
+#task-source {width:100%;min-width:0}
+#launch #pr-option[hidden] {display:none}
+#launch #pr-option input {flex:none}
+#launch:has(.revision) .launch-status {display:none}
+#launch:has(.revision) .revision {margin:10px 0;padding:9px 13px}
+#launch:has(.revision) summary {padding:0}
+.report .notice small {display:block;margin-top:4px}
 .phases .attention {border-color:#e69632;color:#9c5d0b}
 dialog:has(.revision) {width:min(660px,95vw);padding:20px 26px}
 #launch:has(.revision) label {margin-top:12px;gap:5px}

@@ -78,7 +78,7 @@ async function openSaved(id,isDraft) {
     await sync(true)
   }
   const prior=isDraft && item.parentId?await api('continuation',{id:item.parentId}):null
-  newTask(item.task,item.reader,isDraft?id:'',prior,item.adjustment,item.inherited)
+  newTask(item.task,item.reader,isDraft?id:'',prior,item.adjustment,item.inherited,item.autoPublish!==false)
 }
 function historyPage() {
   if (selected) return `<div class="row filter-row">${button('back','返回任务管理',null,'quiet')}${button('repeat:'+selected.id,'复用任务','copy','',state.busy)}</div>`+report(selected)+activity(selected)
@@ -90,7 +90,7 @@ function historyPage() {
   rows+=state.history.filter(r=>boardFilter==='all'||(boardFilter==='done'&&r.status==='done')||(boardFilter==='attention'&&r.status!=='done')).map(r=>
     `<button class="record" data-do="record:${r.id}">${badge(r.status)}
     <span class="grow"><strong class="truncate">${esc(r.task)}</strong><small class="truncate">${taskType(r)} · ${esc(r.repo)}</small></span>
-    <small>${shortDate(r.started)} · ${count(r.Tokens)} tokens</small>${icon('arrow',16)}</button>`).join('')
+    <small>${shortDate(r.started)} · ${r.files?r.files+' 个文件 · ':''}${count(r.Tokens)} tokens</small>${icon('arrow',16)}</button>`).join('')
   return `${run?report(run):latestAnswer()}${sessionEntry()}<div class="row filter-row">
     ${tabs('filter',boardFilter,{all:'全部',draft:'草稿 '+state.drafts.length,done:'已完成',attention:'未完成'})}
     <small>${state.history.length} 条执行记录</small></div><section class="panel">${rows||

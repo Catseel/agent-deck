@@ -272,6 +272,7 @@ function refreshLaunch() {
   $('lead-opt').hidden=!lead
   if (!lead) form.elements.allowDevelopment.checked=false
   const canWrite=lead && form.elements.allowDevelopment.checked
+  $('pr-option').hidden=!!id && !canWrite
   const agents=state.team.agents.filter(a=>a.enabled && (lead ? canWrite || ['manager','developer'].includes(a.role) : !id || a.id===id))
   const providers=sources().filter(p=>p.id!=='codex' && agents.some(a=>a.provider===p.id))
   const missing=providers.filter(p=>!p.configured && (!lead || agents.some(a=>a.role==='manager' && a.provider===p.id)))
@@ -294,24 +295,31 @@ function revisionFields(prior,adjustment,inherited) {
   if(products.length>1) options.unshift(['all','全部改动 · '+products.length+' 份补丁'])
   options.push(['none','只带入需求和反馈'])
   const choice=inherited||products.find(p=>p.key==='result')?.key||options[0][0]
-  const feedback=prior.outcome||prior.steps.find(s=>s.status==='failed')?.detail||'暂无最终报告'
+  const review=prior.steps.filter(s=>['review','finish'].includes(s.phase)&&s.result).map(s=>s.name+' · '+s.result).join('\n\n')||prior.reviewContext
+  const feedback=[review,prior.stage==='finish'&&review?'':prior.outcome].filter(Boolean).join('\n\n')||'暂无最终报告'
   return `<input type="hidden" name="parentId" value="${esc(prior.id)}">
     <div class="revision"><small>接续 ${shortDate(prior.started)} 的任务 · 原工作区保持不变</small>
-      <details><summary>查看上轮反馈</summary><pre>${esc(feedback)}</pre></details></div>
+      <strong class="truncate">${esc(prior.originalTask||prior.task)}</strong>
+      <details><summary>${review?'查看继承的审核与复核意见':'查看上轮反馈'}</summary><pre>${esc(feedback)}</pre></details></div>
     <label>本轮补充要求<textarea name="adjustment" maxlength="4000" rows="3" required placeholder="例如，保留现有改动，按审核意见修复权限校验并补充回归测试。">${esc(adjustment)}</textarea></label>
     <label>沿用上轮成果<select name="inherited">${options.map(([key,label])=>
       `<option value="${esc(key)}" ${choice===key?'selected':''}>${esc(label)}</option>`).join('')}</select></label>
     ${products.length?'<small>选择团队开发可沿用代码。补丁冲突时会停止，你可以回到原任务重新选择。</small>':''}`
 }
 
-function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='') {
+function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='', publish=true) {
   if(!state.project) return projectEditor(true,draft,reader)
+  const sources=state.history.filter(r=>r.repo===state.project && r.ended && ['blocked','failed','stopped'].includes(r.status))
+  if(prior && !sources.some(r=>r.id===prior.id)) sources.unshift(prior)
   const people=state.team.agents.filter(a=>a.enabled)
   const missingReader=reader && reader!=='@lead' && !people.some(a=>a.id===reader)
   modal(prior?'继续修复':draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned||prior?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
     <p class="repo-name">${esc(state.project)}</p><small id="repo-result">正在验证项目目录…</small></div>
     <div class="launch-status"><small id="launch-scan">${esc(scanSummary())}</small>${button('nav:settings','环境详情','arrow','quiet')}</div>
     <input type="hidden" name="repo" value="${esc(state.project)}"><input type="hidden" name="id" value="${esc(draftId)}">
+    ${sources.length?`<label>接续来源<select id="task-source"><option value="">独立新任务 · 从项目基线开始</option>
+      ${sources.map(r=>`<option value="${esc(r.id)}" ${prior?.id===r.id?'selected':''}>${shortDate(r.started)} · ${r.files?r.files+' 个文件 · ':''}${esc(r.subject||r.task)}</option>`).join('')}
+    </select></label>`:''}
     ${prior?revisionFields(prior,adjustment,inherited):''}
     <label>协作方式<select name="reader"><option value="">团队开发 · 分工、集成与双重审核</option>
       <option value="@lead" ${reader==='@lead'?'selected':''}>交给主控 · 直接答复或按需分工</option>
@@ -319,9 +327,20 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
       ${people.map(a=>`<option value="${a.id}" ${reader===a.id?'selected':''}>只读分析 · ${esc(a.name)}</option>`).join('')}</select></label>
     <div id="lead-opt" hidden><label class="inline"><input type="checkbox" name="allowDevelopment">允许主控在独立工作树开发（仅本次）</label></div>
     <label>${prior?'原任务与验收要求（可修改）':'任务与验收要求'}<textarea name="task" required maxlength="16000" rows="${prior?3:5}" placeholder="描述要解决的问题、允许改动的范围和验证方式…">${esc(draft)}</textarea></label>
+    <label class="inline" id="pr-option"><input type="checkbox" name="autoPublish" ${publish?'checked':''}>双重审核通过后自动提交、推送并创建 GitHub PR（不合并）</label>
     <small id="launch-ready" class="invalid"></small><div class="notice" id="routing"></div>`,
     button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>'+(prior?'启动新一轮':'启动任务')+'</button>', 'launch')
   const result=$('repo-result'), expected=state.project
+  if($('task-source')) $('task-source').onchange=async e=>{
+    const form=$('launch'), id=e.target.value, published=form.elements.autoPublish.checked
+    const note=form.elements.adjustment?.value??form.elements.task.value
+    try {
+      const r=id?await api('continuation',{id}):null
+      if(!form.isConnected || e.target.value!==id) return
+      dialog.close()
+      newTask(r?.task||note,r&&!r.products?.length?r.reader||'':'',draftId,r,r?note:'','',published)
+    } catch(err){e.target.value=prior?.id||'';info(err.message)}
+  }
   $('launch').elements.reader.onchange=refreshLaunch
   $('launch').elements.allowDevelopment.onchange=refreshLaunch
   refreshLaunch()
