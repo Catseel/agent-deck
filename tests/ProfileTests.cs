@@ -157,11 +157,25 @@ namespace AgentDeck
                 Recovery.Configure(profile.Home, new Run { repo = repo }, run, "result", "fix");
                 Check(host.Handle("/replies", Json.Encode(new { id, step = 1 })).Contains("please revise"), "Missing review");
             }
-            File.WriteAllText(usage, "different");
+            var reordered = Json.Encode(new { meters = receipt.meters, date = receipt.date, project = receipt.project, kind = receipt.kind });
+            File.WriteAllText(usage, reordered);
+            Check(ImportDesktopHistory.Import(source, profile, true) == 0 && File.ReadAllText(usage) == reordered,
+                "Equivalent receipt with a different property order was not skipped");
+            Check(!ImportDesktopHistory.SameContent(Json.Read<Map>("{\"steps\":[1,2]}"), Json.Read<Map>("{\"steps\":[2,1]}")),
+                "Step order must be preserved");
+            var report = Path.Combine(profile.Home, "history", id + ".json");
+            string imported = File.ReadAllText(report);
+            File.WriteAllText(report, imported.Replace("please revise", "changed review"));
             stopped = false;
             try { ImportDesktopHistory.Import(source, profile, true); }
             catch (InvalidOperationException) { stopped = true; }
-            Check(stopped && File.ReadAllText(usage) == "different", "Overwrote another receipt");
+            Check(stopped && File.ReadAllText(report).Contains("changed review"), "Overwrote a different report");
+            File.WriteAllText(report, imported);
+            File.WriteAllText(usage, "{}");
+            stopped = false;
+            try { ImportDesktopHistory.Import(source, profile, true); }
+            catch (InvalidOperationException) { stopped = true; }
+            Check(stopped && File.ReadAllText(usage) == "{}", "Overwrote another receipt");
             Console.WriteLine("PASS pending import guard, project filter, review, patch, dated usage, duplicate and collision protection");
         }
 

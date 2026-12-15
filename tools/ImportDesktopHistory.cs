@@ -25,6 +25,21 @@ namespace AgentDeck
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
 
+        // .NET Framework may enumerate reflected fields in a different order after
+        // deserializing legacy and current records. Compare objects by key and arrays by position.
+        internal static bool SameContent(object left, object right)
+        {
+            var a = left as Map;
+            var b = right as Map;
+            if (a != null && b != null)
+                return a.Count == b.Count && a.All(pair => b.ContainsKey(pair.Key) && SameContent(pair.Value, b[pair.Key]));
+            var x = left as System.Collections.IList;
+            var y = right as System.Collections.IList;
+            if (x != null && y != null)
+                return x.Count == y.Count && Enumerable.Range(0, x.Count).All(i => SameContent(x[i], y[i]));
+            return Object.Equals(left, right);
+        }
+
         static void CheckIdle(string source)
         {
             var work = Path.Combine(source, "work");
@@ -73,14 +88,15 @@ namespace AgentDeck
                 var report = Path.Combine(target, "history", Path.GetFileName(file));
                 var usage = Path.Combine(target, "usage", Path.GetFileName(file));
                 if (File.Exists(usage))
-                    Json.Require(meters.Length != 0 && File.ReadAllText(usage) == Json.Encode(receipt), "Usage conflict: " + run.id);
+                    Json.Require(meters.Length != 0 && SameContent(Json.Read<Map>(File.ReadAllText(usage)), Json.Read<Map>(Json.Encode(receipt))), "Usage conflict: " + run.id);
                 else if (meters.Length != 0) pending.Add(usage, Json.Encode(receipt));
                 if (File.Exists(report))
                 {
                     var existing = Json.Read<Run>(File.ReadAllText(report));
                     existing.products.Clear();
                     existing.recoveryNotice = "";
-                    Json.Require(Json.Encode(existing) == Json.Encode(run), "History conflict: " + run.id);
+                    Json.Require(SameContent(Json.Read<Map>(Json.Encode(existing)), Json.Read<Map>(Json.Encode(run))),
+                        "History conflict: " + run.id);
                 }
                 else
                 {
