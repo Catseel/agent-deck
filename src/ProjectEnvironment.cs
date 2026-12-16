@@ -16,7 +16,7 @@ namespace AgentDeck
         public string sdk, dotnetRoot, nuget, node, pnpm, bin, frontend, modules;
         public long tokens, input, output, cached;
         public bool metered, partial, attempted;
-        public bool offline, planned;
+        public bool offline, planned, storeOnly;
         public string cli;
         public string[] commands = new string[0];
         public string[] projects = new string[0];
@@ -50,7 +50,10 @@ namespace AgentDeck
             State = new SetupState();
             if (!File.Exists(file))
             {
-                Discover(home, localRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                var local = localRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (localRoot == null && Storage.Current != null && Storage.Current.Custom)
+                    Discover(home, Storage.Current.Root);
+                if (State.status != "ready") Discover(home, local);
                 return;
             }
             try
@@ -68,7 +71,7 @@ namespace AgentDeck
             if (String.IsNullOrEmpty(repo) || !Directory.Exists(repo)) return;
             var key = Hash(repo.ToUpperInvariant());
             var studio = Path.Combine(local, "AgentDeckStudio");
-            var candidates = new[] { Path.Combine(studio, "projects", key.Substring(0, 32)), studio,
+            var candidates = new[] { Path.Combine(studio, "projects", key.Substring(0, 32)), studio, Path.Combine(local, "AgentDeckStudioWeb"),
                 Path.Combine(local, "AgentDeckDesktop"), Path.Combine(local, "AgentDeck") };
             foreach (var candidate in candidates)
             {

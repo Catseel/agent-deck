@@ -129,6 +129,7 @@ namespace AgentDeck
         internal string priorReport = "";
         internal string[] carry = new string[0];
         public string started = DateTime.Now.ToString("o"), ended;
+        public bool worktreeMissing { get { return !String.IsNullOrEmpty(ended) && !String.IsNullOrEmpty(path) && !Directory.Exists(path); } }
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();
         public long Tokens { get { return steps.Sum(s => s.tokens); } }

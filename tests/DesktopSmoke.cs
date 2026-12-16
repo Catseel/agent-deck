@@ -30,7 +30,7 @@ class DesktopSmoke
             await Task.Delay(140);
         }
         if (view.CoreWebView2 == null) throw new Exception("WebView2 did not finish starting before the deadline");
-        throw new Exception(condition + " not met: " + await Eval("document.body.innerText.slice(0,350)"));
+        throw new Exception(condition + " not met: " + await Eval("(dialog.open?dialog:document.body).innerText.slice(0,350)"));
     }
 
     static Task<string> Click(string id)
@@ -238,6 +238,19 @@ class DesktopSmoke
         await Expect("!dialog.open && !state.busy && state.history.length===4 && state.current.status==='done' && state.current.parentId===state.history[1].id && !state.drafts.length");
         await Expect("state.usage.all.total.tokens===1100 && state.history[1].status==='blocked'");
         Console.WriteLine("PASS blocked review, preserved files, supplement draft, new run and independent usage");
+        await Click("nav:settings");
+        await Click("storage-edit");
+        await Expect("document.querySelector('#storage-form [name=automatic]').checked");
+        await Capture("desktop-storage-settings");
+        await Click("cancel");
+        await Click("storage-scan");
+        await Expect("document.querySelectorAll('#disk-form .disk-item').length>=4");
+        await Eval("document.querySelector('#disk-trees').click()");
+        await Click("disk-all");
+        await Expect("document.querySelector('#disk-form [name=key]:checked') && !document.querySelector('#disk-submit').disabled && document.querySelector('.disk-list').scrollWidth<=document.querySelector('.disk-list').clientWidth");
+        await Capture("desktop-storage-cleanup");
+        await Click("cancel");
+        Console.WriteLine("PASS storage location and cleanup preview");
     }
 
     [STAThread]
@@ -261,6 +274,7 @@ class DesktopSmoke
         var loader = entry.GetMethod("PrepareRuntime", Internal).Invoke(null,new object[] { home });
         Console.WriteLine("PASS first launch, profile isolation, embedded SDK");
         int exit = 1;
+        using (var store = (IDisposable)assembly.GetType("AgentDeck.Storage").GetMethod("Open").Invoke(null, new object[] { home }))
         using (var host = (IDisposable)Activator.CreateInstance(assembly.GetType("AgentDeck.ConsoleHost"), home, ""))
         using (var window = (Form)Activator.CreateInstance(assembly.GetType("AgentDeck.DesktopWindow"),
             BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] {host, home, loader},null))

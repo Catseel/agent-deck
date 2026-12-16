@@ -122,8 +122,11 @@ namespace AgentDeck
             {
                 Json.Require(args.Length == 1 || (args.Length == 2 && args[1] == "--apply"), "Expected project path and optional --apply");
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                var profile = DesktopProfile.Resolve(new[] { "--project", args[0] }, local);
-                Import(Path.Combine(local, "AgentDeckDesktop"), profile, args.Length == 2);
+                using (var storage = Storage.Open(local))
+                {
+                    var profile = DesktopProfile.Resolve(new[] { "--project", args[0] }, storage.Root);
+                    Import(Path.Combine(local, "AgentDeckDesktop"), profile, args.Length == 2);
+                }
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }

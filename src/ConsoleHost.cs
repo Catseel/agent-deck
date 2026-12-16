@@ -18,6 +18,9 @@ namespace AgentDeck
     {
         readonly object gate = new object();
         readonly string home, config, history;
+        List<WorktreeStorage.Item> preview = new List<WorktreeStorage.Item>();
+        bool managing;
+        IEnumerable<string> Homes { get { return Storage.Current == null ? new[] { home } : Storage.Current.Homes(home); } }
         readonly CancellationTokenSource shutdown = new CancellationTokenSource();
         // The board keeps only summaries. Reopen older reports on demand, except
         // when a failed write left the in-memory version as the only usable copy.
@@ -36,8 +39,12 @@ namespace AgentDeck
                 Json.Require(run.repo == project, "请切换回来源项目再继续");
                 if (discovered == null)
                 {
-                    if (run.products.Count == 0 && String.IsNullOrEmpty(run.recoveryNotice))
-                        Recovery.Capture(home, run, home);
+                    if (run.products.Count == 0 && String.IsNullOrEmpty(run.recoveryNotice) && Directory.Exists(run.path))
+                    {
+                        var origin = Storage.Current == null ? home : Storage.Current.Homes(home).FirstOrDefault(h =>
+                            String.Equals(run.path, Path.Combine(h, "work", run.id, "result"), StringComparison.OrdinalIgnoreCase));
+                        if (origin != null) Recovery.Capture(home, run, origin);
+                    }
                     discovered = run.products;
                     notice = run.recoveryNotice;
                 }
@@ -85,7 +92,7 @@ namespace AgentDeck
         Run current;
         Task job;
         string warning;
-        public bool Busy { get { lock (gate) return stop != null; } }
+        public bool Busy { get { lock (gate) return stop != null || managing; } }
 
         public ConsoleHost(string root, string initialProject = "")
         {
@@ -152,7 +159,7 @@ namespace AgentDeck
             Task.Run(() => {
                 ProjectScan result = null;
                 string error = "";
-                try { result = ProjectScan.Inspect(ProjectDirectory.Verify(path, source.Token), source.Token); }
+                try { result = ProjectScan.Inspect(ProjectDirectory.Verify(path, source.Token), source.Token, Storage.Current == null ? null : Storage.Current.Root); }
                 catch (Exception ex) { error = ex.Message; }
                 lock (gate)
                 {
@@ -302,9 +309,14 @@ namespace AgentDeck
                     catch (Exception ex) { file = null; warning = "记录保存失败 · " + ex.Message; }
                     records.Insert(0, new HistoryRecord(current, file));
                     if (records.Count > 30) records.RemoveAt(30);
-                    stop.Dispose();
-                    stop = null;
+                    managing = file != null && Storage.Current != null;
                 }
+                try
+                {
+                    if (managing && Storage.Current.Options.automatic) WorktreeStorage.AfterSave(home, next);
+                }
+                catch (Exception ex) { lock (gate) warning = "部分工作树已保留 · " + Json.Clip(ex.Message, 300); }
+                finally { lock (gate) { managing = false; stop.Dispose(); stop = null; } }
             });
         }
 
@@ -313,7 +325,7 @@ namespace AgentDeck
             Json.Require(!Busy, "请等待当前任务结束");
             var item = Previous(id);
             Json.Require(item.stage == "publish" && item.autoPublish && String.IsNullOrEmpty(item.pullRequest)
-                && item.path == Path.Combine(home, "work", item.id, "result")
+                && Homes.Any(h => String.Equals(item.path, Path.Combine(h, "work", item.id, "result"), StringComparison.OrdinalIgnoreCase))
                 && System.Text.RegularExpressions.Regex.IsMatch(item.reviewedTree, @"\A[a-f0-9]{40,64}\z"),
                 "仅可重试本项目已通过审核但发布中断的任务");
             Json.Require(Processes.Git(project, shutdown.Token, "rev-parse", "--path-format=absolute", "--git-common-dir") ==
@@ -357,8 +369,43 @@ namespace AgentDeck
             });
         }
 
+        object Manage(string route, Map request)
+        {
+            lock (gate)
+            {
+                Json.Require(!Busy && project != "" && request.Str("repo") == project, "请等待任务结束并确认当前项目");
+                managing = true;
+            }
+            try
+            {
+                int removed = 0;
+                var issues = new List<string>();
+                if (route == "/storage-clean")
+                {
+                    var chosen = request.Get("keys") as System.Collections.IList;
+                    Json.Require(chosen != null && chosen.Count > 0 && chosen.Count <= preview.Count, "请先选择要清理的项目");
+                    var items = preview.Where(p => chosen.Contains(p.key) && (p.removable || p.generated > 0)
+                        && p.project == project).ToArray();
+                    Json.Require(items.Length == chosen.Count, "清单已经过期，请重新扫描");
+                    preview.Clear();
+                    foreach (var item in items)
+                    {
+                        try { if (WorktreeStorage.Clean(item, Object.Equals(request.Get("trees"), true))) removed++; }
+                        catch (Exception ex) { issues.Add(item.name + " · " + Json.Clip(ex.Message, 150)); }
+                    }
+                }
+                preview = WorktreeStorage.Scan(Homes, project);
+                return new { entries = preview, removed, issues };
+            }
+            finally { lock (gate) managing = false; }
+        }
+
         public string Handle(string route, string body)
         {
+            if (route == "/storage-scan" || route == "/storage-clean")
+                return Json.Encode(Manage(route, Json.Read<Map>(body)));
+            if (route == "/storage-browse")
+                return Json.Encode(new { path = ProjectDirectory.Browse("", true) });
             if (route == "/conversations" || route == "/conversation")
             {
                 string path;
@@ -401,6 +448,7 @@ namespace AgentDeck
                         conversations = new ProjectConversations(memory.Low);
                         Json.Save(projectFile, new { repo = path });
                         project = path;
+                        preview.Clear();
                         setup = new ProjectEnvironment(home, project, gate);
                         ScanProject();
                         if (Object.Equals(data.Get("initialize"), true) && setup.State.status != "ready") InitializeProject();
@@ -438,9 +486,15 @@ namespace AgentDeck
             {
                 switch (route)
                 {
+                    case "/storage-save":
+                        Json.Require(Storage.Current != null && !Busy, "任务完成后可在正式窗口更改目录");
+                        var settings = Json.Read<Map>(body);
+                        Storage.Current.Save(settings.Str("path"), project, Object.Equals(settings.Get("automatic"), true));
+                        break;
                     case "/state":
+                        var storage = Storage.Current;
                         var compact = memory.Low && current != null && Object.Equals(Json.Read<Map>(body).Get("compact"), true);
-                        return Json.Encode(new { team, env, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
+                        return Json.Encode(new { team, env, storage = storage == null ? null : new { root = storage.Root, options = storage.Options }, managing, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
                             pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, d.parentId, adjustment = Json.Clip(d.adjustment ?? "", 160), task = Json.Clip(d.task, 160) }),
                             performance = memory.Snapshot(team.parallel), usage = ledger.Summary(project), history = records.Select(r => r.Brief) });
                     case "/performance":

@@ -13,10 +13,15 @@ namespace AgentDeck
         public static void Main(string[] args)
         {
             bool headless = args.Length == 2 && args[0] == "--headless";
-            var home = headless ? Path.GetFullPath(args[1]) :
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDeckStudioWeb");
+            var home = headless ? Path.GetFullPath(args[1]) : "";
+            Storage storage = null;
             try
             {
+                if (!headless)
+                {
+                    storage = Storage.Open(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                    home = Path.Combine(storage.Root, "AgentDeckStudioWeb");
+                }
                 bool created;
                 using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset,
                     headless ? null : @"Local\AgentDeck.StudioWeb.Show", out created))
@@ -57,6 +62,7 @@ namespace AgentDeck
                 if (headless) File.WriteAllText(Path.Combine(home, "error.txt"), ex.ToString());
                 else MessageBox.Show(ex.Message, "Agent Deck");
             }
+            finally { if (storage != null) storage.Dispose(); }
         }
     }
 }

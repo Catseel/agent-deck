@@ -160,9 +160,64 @@ function memoryPanel() {
     <small>${low?'开发和只读分工每次执行 1 人。开启节省内存的窗口共用一个任务队列。':'按团队设置执行。节省内存模式会减少并发和页面刷新。'}设置仅保存在此工作区。${state.busy?'任务结束后可切换。':''}</small>
   </section>`
 }
+function diskSize(bytes) {
+  if(bytes<1048576) return bytes ? Math.ceil(bytes/1024)+' KiB' : '0 B'
+  return bytes >= 1073741824 ? (bytes/1073741824).toFixed(2)+' GiB' : (bytes/1048576).toFixed(1)+' MiB'
+}
+function storagePanel() {
+  const {storage:s,busy}=state
+  return `<section class="panel box storage-box">
+    <div class="row"><h2>${icon('folder')}存储与清理</h2>
+    <div class="row actions">${button('storage-scan','扫描工作树','git','',busy||!state.project)}
+    ${s?button('storage-edit','更改设置','settings','',busy):''}</div></div>
+    <div class="storage-place"><div><small>数据目录</small><strong>${esc(s?.root||state.home)}</strong></div>
+    <span>${s?.options.automatic?'任务后自动清理':'手动清理'}</span></div>
+    <small>项目共用 SDK 和包缓存。各工作树独立安装依赖，任务记录、回复和补丁单独保存。</small>
+    ${s?.options.pending?`<p>重启后迁移至 ${esc(s.options.pending)}。请退出所有桌面窗口和浏览器版托盘程序，再重新启动。</p>`:''}
+    ${s?.options.error?`<p class="alert">${esc(s.options.error)}</p>`:''}</section>`
+}
+function storageEditor() {
+  const s=state.storage
+  modal('存储设置',`<label>本机数据目录<div class="repo-input"><input name="path" required value="${esc(s.options.pending||s.root)}">${button('storage-browse','选择文件夹','folder')}</div></label>
+    <small>请选择本机专用空文件夹。关闭全部窗口和托盘程序后，下次启动会复制配置、任务记录、回复、补丁及共享缓存。旧工作树留在原位置，可单独清理。Codex 自身的会话目录不受影响。</small>
+    <label class="disk-check"><input type="checkbox" name="automatic" ${s.options.automatic?'checked':''}>任务结束后自动清理</label>
+    <small>保存记录后清理可重建的 pnpm 依赖和 .NET 编译产物，并移除干净的开发工作树。始终保留结果工作树及未提交代码。</small>`,submit('保存设置'),'storage-form')
+}
+async function storageScan(data) {
+  const repo=state.project
+  modal('工作树清理',`<p>${data?'正在重新核对并清理所选目录…':'正在核对本项目的任务记录、Git 状态和占用空间…'}</p>`,button('cancel','收起'),'storage-loading')
+  const active=$('storage-loading')
+  const result=await api(data?'storage-clean':'storage-scan',{repo,...data})
+  if(!dialog.open || $('storage-loading')!==active || state.project!==repo) return
+  const rows=result.entries
+  const sum=rows.reduce((n,x)=>n+x.bytes,0)
+  modal('工作树清理',`
+    <div class="storage-place"><strong>${rows.length} 个工作树 · ${diskSize(sum)}</strong><span id="disk-total"></span></div>
+    ${data?`<p>复查完成，已移除 ${result.removed} 个工作树。其余目录按最新 Git 状态保留。</p>`:''}
+    ${result.issues.length?`<p class="alert">${esc(result.issues.join(' · '))}</p>`:''}
+    <small>只扫描当前项目中已结束的任务，包含旧版本。保留历史、补丁和有改动的代码。勾选后只清理可重建依赖与编译产物。</small>
+    ${rows.length?`<label class="disk-check"><input type="checkbox" id="disk-trees">同时移除干净工作树（保留分支）</label>
+    <div class="disk-list">${rows.map(x=>`<label class="disk-item"><input type="checkbox" name="key" value="${x.key}" data-cache="${x.generated}" data-tree="${x.removable?x.bytes:x.generated}">
+      <span><b>${esc(x.id.slice(0,8))} · ${esc(x.id.slice(9,11))}:${esc(x.id.slice(11,13))} · ${esc(x.name)}</b>
+      <small>${esc(x.note)} · 缓存 ${diskSize(x.generated)}</small><small title="${esc(x.path)}">${esc(x.path.length>62?x.path.slice(0,25)+'…'+x.path.slice(-36):x.path)}</small></span><strong>${diskSize(x.bytes)}</strong></label>`).join('')}</div>`:'<p>没有找到本项目的已结束工作树。</p>'}`,
+    button('cancel','关闭')+(rows.length?button('disk-all','全选可清理项')+'<button class="primary" id="disk-submit">清理所选</button>':''),'disk-form')
+  $('disk-form').onchange=diskTotal
+  diskTotal()
+}
+function diskTotal() {
+  let total=0
+  for (const input of $('disk-form').querySelectorAll('[name=key]')) {
+    const bytes=Number($('disk-trees').checked?input.dataset.tree:input.dataset.cache)
+    input.disabled=!bytes
+    if(!bytes) input.checked=false
+    if(input.checked) total+=bytes
+  }
+  $('disk-total').textContent='预计释放 '+diskSize(total)
+  if($('disk-submit')) $('disk-submit').disabled=!total
+}
 function settings() {
   const {env,team,busy}=state
-  return `${projectPanel()}${memoryPanel()}${scanPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
+  return `${projectPanel()}${storagePanel()}${memoryPanel()}${scanPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
     <p>${esc(env.git||'正在检查 Git')}　·　${env.ready?'Codex 已连接　·　'+env.models.length+' 个可选模型　·　只读与工作区可写沙箱可用':env.checking?'正在检查 Codex':esc(env.error)}</p>
     <small>安装 Git for Windows 和 Codex CLI，运行 codex login 完成登录。仅对可信仓库启动任务。</small>
     <small>数据目录　${esc(state.home)}</small></section>
@@ -183,7 +238,7 @@ function render() {
   const scroll = document.querySelector('.feed')?.scrollTop
   const sideScroll = document.querySelector('.people')?.scrollTop
   const btn = view==='usage' ? button('nav:settings','用量限制','settings') : view==='team' ? button('new','新建子 Agent','plus','primary',busy) :
-    busy ? button('stop',state.setup.status==='running'?'停止初始化':'停止任务','stop','danger') : button('task','新建任务','plus','primary')
+    state.managing ? button('wait','正在整理工作树','refresh','',true) : busy ? button('stop',state.setup.status==='running'?'停止初始化':'停止任务','stop','danger') : button('task','新建任务','plus','primary')
   const focused=document.activeElement?.dataset?.do
   $('sidebar').innerHTML=sidebar()
   $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
@@ -275,6 +330,18 @@ document.addEventListener('click', async e=>{
         info('连接配置已清除')
       }
       break
+    case 'storage-edit': storageEditor(); break
+    case 'storage-browse': {
+      const input=$('storage-form').elements.path
+      const {path}=await api('storage-browse')
+      if(path) input.value=path
+      break
+    }
+    case 'storage-scan': await storageScan(); break
+    case 'disk-all':
+      for(const el of $('disk-form').querySelectorAll('[name=key]:enabled')) el.checked=true
+      diskTotal()
+      break
     case 'browse': {
       const input=$('project-form').elements.repo
       const {repo}=await api('browse')
@@ -365,7 +432,16 @@ document.addEventListener('change', async e=>{
 document.addEventListener('submit',async e=>{
   e.preventDefault()
   const data=Object.fromEntries(new FormData(e.target))
-  if(e.target.id==='limits') {
+  if(e.target.id==='storage-form') {
+    await api('storage-save',{path:data.path,automatic:data.automatic==='on'})
+    dialog.close()
+    await sync(true)
+    info(state.storage.options.pending?'已保存，请退出所有 Agent Deck 窗口后重启迁移':'存储设置已保存')
+  } else if(e.target.id==='disk-form') {
+    const keys=new FormData(e.target).getAll('key')
+    const trees=$('disk-trees')?.checked
+    if(keys.length && confirm('清理所选 '+keys.length+' 个工作树的可重建文件'+(trees?'，同时移除其中的干净工作树':'')+'？此操作无法撤销。')) await storageScan({keys,trees})
+  } else if(e.target.id==='limits') {
     await save({...state.team, ...Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v)]))})
   } else if(e.target===$('launch')) {
     const draft=e.submitter?.value==='draft'

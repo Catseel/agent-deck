@@ -19,6 +19,7 @@ namespace AgentDeck
         readonly Action<string> log;
         readonly CancellationToken token;
         readonly string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string shared { get { return Storage.Current == null ? local : Storage.Current.Root; } }
         readonly Dictionary<string,string> variables = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
 
         public EnvironmentTools(SetupState state, string directory, Action<string> progress, CancellationToken cancel)
@@ -69,17 +70,42 @@ namespace AgentDeck
             if ((state.frontend != "." && state.frontend != "frontend") ||
                 !Regex.IsMatch(state.pnpm ?? "", @"\A\d+\.\d+\.\d+\z")) return false;
             var roots = new[] { Path.Combine(local, "AgentDeckTools", "pnpm", state.pnpm),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pnpm", ".tools", "pnpm", state.pnpm),
                 Path.Combine(local, "pnpm", ".tools", "pnpm", state.pnpm),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") };
             return roots.Any(r => String.Equals(state.cli, Path.Combine(r, @"node_modules\pnpm\bin\pnpm.cjs"), StringComparison.OrdinalIgnoreCase))
                 && File.Exists(state.cli) && Path.GetFullPath(state.bin).StartsWith(source + "\\", StringComparison.OrdinalIgnoreCase)
-                && File.Exists(Path.Combine(state.bin, "pnpm.cmd")) && Directory.Exists(state.modules)
-                && state.commands.All(x => File.Exists(Path.Combine(state.modules, ".bin", x + ".cmd")));
+                && File.Exists(Path.Combine(state.bin, "pnpm.cmd")) && (state.storeOnly ? Directory.Exists(Path.Combine(local, "pnpm", "store")) :
+                    Directory.Exists(state.modules) && state.commands.All(x => File.Exists(Path.Combine(state.modules, ".bin", x + ".cmd"))));
+        }
+
+        // Older profiles recorded top-level test assets only. Locally cached SDK/design
+        // packages of referenced projects can seed the new store without another download.
+        string[] LocalFeeds()
+        {
+            var sources = new List<string> { s.nuget };
+            var storage = Storage.Current;
+            if (storage != null && storage.Custom)
+            {
+                foreach (var old in storage.Options.previous)
+                    sources.Add(Path.Combine(old, "nuget", "packages"));
+                sources.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages"));
+            }
+            return sources.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
         void Variables()
         {
             var path = new List<string>();
+            if (Storage.Current != null && Storage.Current.Custom)
+            {
+                var temp = Path.Combine(shared, "temp");
+                Directory.CreateDirectory(temp);
+                variables["TEMP"] = variables["TMP"] = temp;
+                variables["npm_config_cache"] = Path.Combine(shared, "npm-cache");
+                variables["npm_config_store_dir"] = Path.Combine(shared, "pnpm", "store");
+                variables["DOTNET_CLI_HOME"] = Path.Combine(shared, "cli");
+            }
             if (s.dotnetRoot != null)
             {
                 path.Add(s.dotnetRoot);
@@ -96,7 +122,7 @@ namespace AgentDeck
                 variables["MSBUILDUSESERVER"] = "0";
                 variables["UseSharedCompilation"] = "false";
                 variables["NUGET_PACKAGES"] = s.nuget;
-                if (s.offline) variables["RestoreSources"] = s.nuget;
+                if (s.offline) variables["RestoreSources"] = String.Join(";", LocalFeeds());
             }
             if (s.bin != null)
             {
@@ -116,7 +142,7 @@ namespace AgentDeck
 
         void Sdk()
         {
-            var target = Path.Combine(local, "AgentDeckTools", "dotnet-10");
+            var target = Path.Combine(shared, "AgentDeckTools", "dotnet-10");
             var choices = new List<string> { target, Environment.GetEnvironmentVariable("DOTNET_ROOT"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet") };
             try { choices.Add(Path.GetDirectoryName(Processes.Find("dotnet.exe"))); }
@@ -159,7 +185,8 @@ namespace AgentDeck
         {
             log("检查 .NET 10 SDK 与 NuGet 缓存");
             Sdk();
-            s.nuget = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+            s.nuget = Storage.Current != null && Storage.Current.Custom ? Path.Combine(shared, "nuget", "packages") :
+                Environment.GetEnvironmentVariable("NUGET_PACKAGES");
             if (String.IsNullOrEmpty(s.nuget)) s.nuget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
             s.nuget = Path.GetFullPath(s.nuget);
             Variables();
@@ -168,22 +195,30 @@ namespace AgentDeck
             var version = Run(source, exe, "--version").Split('\n').Last().Trim();
             Json.Require(version.StartsWith("10."), "未选中 .NET 10 SDK，请检查 global.json");
             s.sdk = version;
-            bool offline = Directory.Exists(s.nuget);
+            var feeds = LocalFeeds();
+            bool offline = feeds.Length > 0;
             foreach (var project in s.projects)
             {
                 log("还原 " + Path.GetFileName(project) + " · .NET " + version);
                 var args = new List<string> { "restore", Path.GetFullPath(Path.Combine(source, project)), "--disable-build-servers", "--verbosity", "quiet" };
                 if (offline)
                 {
-                    try { Run(source, exe, args.Concat(new[] { "--source", s.nuget }).ToArray()); continue; }
+                    try { Run(source, exe, args.Concat(feeds.SelectMany(feed => new[] { "--source", feed })).ToArray()); continue; }
                     catch (InvalidOperationException) { log("NuGet 缓存不全，尝试按仓库配置补齐"); offline = false; }
                 }
                 Run(source, exe, args.ToArray());
             }
             s.offline = offline;
+            CapturePackages(source);
+        }
+
+        internal void CapturePackages(string source)
+        {
             // Capture only restore receipts, never a machine-specific obj tree or build outputs.
             var packages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var project in s.projects)
+            var manifests = Processes.Git(source, token, "ls-files", "-z", "--", "*.csproj")
+                .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var project in manifests.Union(s.projects, StringComparer.OrdinalIgnoreCase))
             {
                 string assets = Path.Combine(source, Path.GetDirectoryName(project), "obj", "project.assets.json");
                 if (!File.Exists(assets)) continue;
@@ -202,7 +237,7 @@ namespace AgentDeck
         string Pnpm(string version)
         {
             string relative = @"node_modules\pnpm\bin\pnpm.cjs";
-            string tools = Path.Combine(local, "AgentDeckTools", "pnpm", version);
+            string tools = Path.Combine(shared, "AgentDeckTools", "pnpm", version);
             foreach (var prefix in new[] { tools, Path.Combine(local, "pnpm", ".tools", "pnpm", version),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") })
             {
@@ -218,6 +253,12 @@ namespace AgentDeck
             var result = Path.Combine(tools, relative);
             Json.Require(Run(root, node, result, "--version") == version, "pnpm 版本校验失败");
             return result;
+        }
+
+        internal static void Launcher(string bin)
+        {
+            Directory.CreateDirectory(bin);
+            File.WriteAllText(Path.Combine(bin, "pnpm.cmd"), "@echo off\r\nnode \"%AGENTDECK_PNPM%\" %*\r\n", Encoding.ASCII);
         }
 
         void Frontend(string source)
@@ -237,8 +278,7 @@ namespace AgentDeck
             Directory.CreateDirectory(s.bin);
             Variables();
             var cli = Pnpm(s.pnpm);
-            // The launcher contains no interpolated paths or repository input.
-            File.WriteAllText(Path.Combine(s.bin, "pnpm.cmd"), "@echo off\r\nnode \"%AGENTDECK_PNPM%\" %*\r\n", Encoding.ASCII);
+            Launcher(s.bin);
             s.cli = cli;
             log("复用本机缓存 · Node " + s.node + " · pnpm " + s.pnpm);
             var dep = Path.Combine(slot, "deps");
@@ -248,6 +288,17 @@ namespace AgentDeck
                 var original = Path.Combine(dir, name);
                 if (File.Exists(original)) File.Copy(original, Path.Combine(dep, name));
             }
+            try { PrepareTools(dep, node, cli, pkg); }
+            finally
+            {
+                if (Directory.Exists(Path.Combine(dep, "node_modules"))) GeneratedFiles.Remove(dep, "node_modules");
+            }
+            s.storeOnly = true;
+            s.modules = null;
+        }
+
+        void PrepareTools(string dep, string node, string cli, Map pkg)
+        {
             var args = InstallArgs(cli);
             try { Run(dep, node, args.Concat(new[] { "--offline" }).ToArray()); }
             catch (InvalidOperationException)
@@ -272,7 +323,7 @@ namespace AgentDeck
         string[] InstallArgs(string cli)
         {
             return new[] { cli, "install", "--ignore-scripts", "--ignore-pnpmfile", "--frozen-lockfile",
-                "--reporter=append-only", "--package-import-method=copy", "--store-dir", Path.Combine(local, "pnpm", "store") };
+                "--reporter=append-only", "--package-import-method=copy", "--store-dir", Path.Combine(shared, "pnpm", "store") };
         }
 
         void VerifyTools(string path, string node)
@@ -301,8 +352,8 @@ namespace AgentDeck
             {
                 variables["AGENTDECK_PNPM"] = s.cli;
                 string node = Processes.Find("node.exe");
-                Json.Require(File.Exists(s.cli) && File.Exists(Path.Combine(s.bin, "pnpm.cmd")) && Directory.Exists(s.modules)
-                    && s.commands.All(x => File.Exists(Path.Combine(s.modules, ".bin", x + ".cmd"))),
+                Json.Require(File.Exists(s.cli) && File.Exists(Path.Combine(s.bin, "pnpm.cmd")) && (s.storeOnly ? Directory.Exists(Path.Combine(shared, "pnpm", "store")) :
+                    Directory.Exists(s.modules) && s.commands.All(x => File.Exists(Path.Combine(s.modules, ".bin", x + ".cmd")))),
                     "pnpm 或前端依赖缺失，请重新初始化");
                 if (check) Json.Require(Run(root, node, "--version") == s.node && Run(root, node, s.cli, "--version") == s.pnpm,
                     "Node 或 pnpm 版本已变化，请重新初始化");

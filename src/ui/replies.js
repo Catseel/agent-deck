@@ -71,7 +71,7 @@ function report(r) {
       ${r.pullRequest?button('copy-pr','复制 PR 链接','copy','quiet'):''}
       ${r.commit?`<small>提交 ${esc(r.commit.slice(0,12))}</small>`:''}</div>`:''}
     ${recoveryPanel(r)}
-    <div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
+    ${r.worktreeMissing?'<small>工作树已清理或不可用 · 任务记录仍保留</small>':`<div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>`}${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
     ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stageName(r,s.phase)}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
       ${stepMeta(s)}${s.assignment?`<p>分工　${esc(s.assignment)}</p>`:''}</details>

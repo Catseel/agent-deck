@@ -44,6 +44,7 @@ namespace AgentDeck
         readonly List<string> bins = new List<string>();
         readonly Dictionary<string, List<string>> matches = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         readonly string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string storageRoot;
         long bytesLeft = 4 * 1024 * 1024;
         bool malformed, csharp;
 
@@ -61,12 +62,13 @@ namespace AgentDeck
             }
         }
 
-        public static ProjectScan Inspect(string path, CancellationToken token)
+        public static ProjectScan Inspect(string path, CancellationToken token, string dataRoot = null)
         {
             token.ThrowIfCancellationRequested();
             if (String.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
                 throw new DirectoryNotFoundException("项目目录不存在或不可访问，请重新选择。");
             var scan = new ProjectScan(new DirectoryInfo(path).FullName, token);
+            scan.storageRoot = dataRoot ?? scan.local;
             scan.Walk();
             scan.Summarize();
             scan.checkedAt = DateTime.Now.ToString("o");
@@ -305,7 +307,7 @@ namespace AgentDeck
             }
             var dotnet = Find("dotnet");
             var roots = new [] { dotnet == null ? null : Path.GetDirectoryName(dotnet),
-                Environment.GetEnvironmentVariable("DOTNET_ROOT"), Path.Combine(local, "AgentDeckTools", "dotnet-10"),
+                Environment.GetEnvironmentVariable("DOTNET_ROOT"), Path.Combine(storageRoot, "AgentDeckTools", "dotnet-10"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet") };
             var sdks = new HashSet<string>();
             foreach (var root in roots.Where(r => !String.IsNullOrEmpty(r) && Regex.IsMatch(r, @"^[a-zA-Z]:[\\/]")))
