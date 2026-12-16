@@ -87,8 +87,11 @@ function historyPage() {
     <button class="record" data-do="resume:${d.id}"><span class="badge idle"><i></i>草稿</span>
     <span class="grow"><strong class="truncate">${esc(d.adjustment||d.task)}</strong><small class="truncate">${taskType(d)}${d.targetPr?' · PR #'+esc(d.targetPr):''} · ${esc(d.repo)}</small></span>
     <small>${shortDate(d.saved)}</small>${icon('edit',16)}</button>${button('discard:'+d.id,'删除',null,'quiet')}</div>`).join(''):''
-  rows+=state.history.filter(r=>boardFilter==='all'||(boardFilter==='done'&&r.status==='done')||(boardFilter==='attention'&&r.status!=='done')).map(r=>
-    `<button class="record" data-do="record:${r.id}">${badge(r.status)}
+  rows+=state.history.filter(r=>{
+    const category=r.status==='done' && !r.publishedWithIssues?'done':'attention'
+    return boardFilter==='all' || boardFilter===category
+  }).map(r=>
+    `<button class="record" data-do="record:${r.id}">${runBadge(r)}
     <span class="grow"><strong class="truncate">${esc(r.task)}</strong><small class="truncate">${taskType(r)}${r.targetPr?' · PR #'+esc(r.targetPr):''}${r.round?' · 第 '+esc(r.round)+' 轮':''} · ${esc(r.repo)}</small></span>
     <small>${shortDate(r.started)} · ${r.files?r.files+' 个文件 · ':''}${count(r.Tokens)} tokens</small>${icon('arrow',16)}</button>`).join('')
   return `${run?report(run):latestAnswer()}${sessionEntry()}<div class="row filter-row">

@@ -17,6 +17,11 @@ namespace AgentDeck
     // proposed in an agent reply. The caller authorizes the repository and pins the tree.
     sealed class IntegratedTests
     {
+        internal sealed class TestFailures : InvalidOperationException
+        {
+            internal readonly int Count;
+            internal TestFailures(string message, int count) : base(message) { Count = count; }
+        }
         static readonly string[] Suites = { "frontend-function", "frontend-module", "backend-function",
             "backend-module", "backend-functional", "database-function" };
         const string Summary = @"tests\artifacts\test-summary.json";
@@ -118,8 +123,13 @@ namespace AgentDeck
                 && new FileInfo(summary).Length <= 1024 * 1024, miniResult + "critical 未生成新的有效报告，退出码 " + code);
             string result;
             try { result = ReadReport(summary, started, code); }
+            catch (TestFailures ex)
+            {
+                if (!miniPassed) throw new InvalidOperationException(miniResult + ex.Message);
+                throw new TestFailures(miniResult + ex.Message, ex.Count);
+            }
             catch (InvalidOperationException ex) { throw new InvalidOperationException(miniResult + ex.Message); }
-            Json.Require(miniPassed, miniResult + result);
+            if (!miniPassed) throw new InvalidOperationException(miniResult + result);
             return miniResult + result;
         }
 
@@ -225,7 +235,17 @@ namespace AgentDeck
             if (bad.Length != 0 || failed != 0 || !Object.Equals(report.Get("Passed"), true) || exitCode != 0)
             {
                 var failedSuites = bad.Select(r => Failure(Path.GetDirectoryName(file), id, r.Str("Id")));
-                throw new InvalidOperationException(result + " · 未通过，退出码 " + exitCode + " " + String.Join("、", failedSuites));
+                string message = result + " · 未通过，退出码 " + exitCode + " " + String.Join("、", failedSuites);
+                // Distinguish assertion failures from runner crashes, invalid reports and timeouts.
+                if (exitCode == 1 && failed > 0 && Object.Equals(report.Get("Passed"), false)
+                    && bad.Length > 0 && Count(suites, "Total") == Suites.Length
+                    && Count(suites, "Failed") == bad.Length && Count(suites, "Passed") == Suites.Length - bad.Length
+                    && rows.All(r => Count(r, "Total") > 0
+                        && r.Str("Status") == (Count(r, "Failed") > 0 ? "failed" : "passed")
+                        && Count(r, "Total") == (long)Count(r, "Passed") + Count(r, "Failed") + Count(r, "Skipped"))
+                    && new[] { "Total", "Passed", "Failed", "Skipped" }.All(k => Count(tests, k) == rows.Sum(r => (long)Count(r, k))))
+                    throw new TestFailures(message, failed);
+                throw new InvalidOperationException(message);
             }
             Json.Require(Count(suites, "Total") == Suites.Length && Count(suites, "Passed") == Suites.Length
                 && Count(suites, "Failed") == 0 && rows.All(r => Count(r, "Passed") > 0

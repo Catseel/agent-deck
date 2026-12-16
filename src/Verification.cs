@@ -151,6 +151,11 @@ namespace AgentDeck
                 }
             }
             catch (OperationCanceledException) { summary = "已停止整合验收"; throw; }
+            catch (IntegratedTests.TestFailures ex)
+            {
+                summary = Json.Clip(ex.Message, 1800);
+                lock (gate) run.failedTests = ex.Count;
+            }
             catch (Exception ex) { summary = Json.Clip(ex.Message, 1800); }
             finally
             {
@@ -193,20 +198,38 @@ namespace AgentDeck
         {
             var reviewer = team.agents.Single(a => a.role == "reviewer");
             var seen = new HashSet<string>();
+            Run previous = null;
+            outcome = "";
             for (int attempt = 1; ; ++attempt)
             {
                 lock (gate)
                 {
                     if (attempt > 1) run.round++;
                     run.checkStatus = run.checkSummary = run.reviewedTree = run.checkedTree = "";
+                    run.reviewerAllowsIssues = run.managerAllowsIssues = false;
+                    run.failedTests = 0;
                 }
                 Phase("develop", "第 " + run.round + " 轮 · 已分配 " + plan.Count + " 项工作");
                 Develop(workers, plan);
                 var tree = Git(run.path, "write-tree");
                 if (!seen.Add(tree))
                 {
-                    outcome = "本轮代码与已验收版本相同，停止重复调用，保留此前问题与全部成果。";
-                    return false;
+                    outcome = "本轮代码与已验收版本相同，停止重复调用。\n" + outcome;
+                    if (previous == null || tree != previous.reviewedTree || !SameTree(tree)) return false;
+                    lock (gate)
+                    {
+                        run.reusedReviewRound = previous.round;
+                        run.checkedTree = previous.checkedTree;
+                        run.reviewedTree = previous.reviewedTree;
+                        run.checkStatus = previous.checkStatus;
+                        run.checkSummary = previous.checkSummary;
+                        run.failedTests = previous.failedTests;
+                        run.reviewerAllowsIssues = previous.reviewerAllowsIssues;
+                        run.managerAllowsIssues = previous.managerAllowsIssues;
+                    }
+                    if (!PublishPolicy.CanSend(run)) return false;
+                    Log("调度器", "返工未改动代码，沿用第 " + previous.round + " 轮的同版本验收与双审记录");
+                    return true;
                 }
                 bool tested = Verify(tree);
                 if (!tested && run.checkStatus != "failed") { outcome = run.checkSummary; return false; }
@@ -226,11 +249,20 @@ namespace AgentDeck
                 if (!StillVerified(tree)) { outcome = run.checkSummary; return false; }
                 outcome = "整合验收 · " + run.checkSummary + "\n\n" +
                     (approved ? "" : "独立审核未通过\n" + review + "\n\n") + run.steps.Last().result;
-                if (tested && approved && verified) return true;
-                if (attempt >= team.maxRounds || approved) return false;
-                plan = RepairPlan(workers, run.findings);
-                if (plan.Count == 0) return false;
-                Log("调度器", "仅重派有明确复现证据的未完成项 · " + String.Join("、", plan.Keys));
+                if (tested && approved && verified && !PublishPolicy.HasOpen(run)) return true;
+                if (attempt < team.maxRounds && !approved)
+                {
+                    plan = RepairPlan(workers, run.findings);
+                    if (plan.Count > 0)
+                    {
+                        previous = PublishPolicy.CanSend(run) ? run.ForPolling() : null;
+                        Log("调度器", "仅重派有明确复现证据的未完成项 · " + String.Join("、", plan.Keys));
+                        continue;
+                    }
+                }
+                if (!PublishPolicy.CanSend(run)) return false;
+                outcome = "仍有未完成项，按无 P0/P1 的发布设置推送并注明风险。\n\n" + outcome;
+                return true;
             }
         }
     }

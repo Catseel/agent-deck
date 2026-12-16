@@ -98,7 +98,7 @@ namespace AgentDeck
                 item.bytes = GeneratedFiles.Size(path);
                 item.generated = item.folders.Sum(folder => GeneratedFiles.Size(folder));
             }
-            item.removable = !other && !(name == "result" && run.stage == "publish" && String.IsNullOrEmpty(run.pullRequest))
+            item.removable = !other && !(name == "result" && run.stage == "publish" && (String.IsNullOrEmpty(run.pullRequest) || PublishPolicy.PendingComment(run)))
                 && Git(path, "ls-files", "-v", "-z").Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)
                     .All(row => row.StartsWith("H "));
             item.note = item.removable ? "干净工作树" : "保留代码和其他文件";

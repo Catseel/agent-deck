@@ -3,10 +3,16 @@
 function taskType(run) {
   return run.reader==='@lead'?'主控协作':run.reader?'只读分析':'团队开发'
 }
+function runBadge(r) {
+  return r.status==='done' && r.publishedWithIssues ? checkBadge(['blocked','已发布 · 待修复']) : badge(r.status)
+}
+function canRefine(r) {
+  return !!r.ended && (['blocked','failed','stopped'].includes(r.status) || r.status==='done' && r.publishedWithIssues===true)
+}
 function latestAnswer() {
   const r=state.current
   if (!r || r.repo!==state.project || boardFilter!=='all' || !r.outcome) return ''
-  return `<section class="panel latest-reply"><div class="panelhead"><h2>${icon('chat')}${r.status==='done'?'最近答复':'最近任务'}${badge(r.status)}</h2>
+  return `<section class="panel latest-reply"><div class="panelhead"><h2>${icon('chat')}${r.status==='done'?'最近答复':'最近任务'}${runBadge(r)}</h2>
     ${button('record:'+r.id,'任务详情','arrow','quiet')}</div>${recoveryPanel(r)}
     <small class="truncate">${esc(r.task)}</small><p>${esc(r.outcome)}</p></section>`
 }
@@ -38,8 +44,8 @@ function checkReport(r) {
   const version=(label,hash)=>hash?`<small>${label} <code title="${esc(hash)}">${esc(hash.slice(0,10))}</code></small>`:''
   return `<div class="check-summary">
     <div class="row"><strong>整合验收</strong>${checkBadge(state)}
-      ${version('验收版本',r.checkedTree)}${version('审核版本',r.reviewedTree)}</div>
-    ${pr}${r.checkSummary?`<p>${esc(r.checkSummary)}</p>`:''}</div>`
+      ${version('验收版本',r.checkedTree)}${version('审核版本',r.reviewedTree)}${r.reusedReviewRound?`<small>代码未变化，沿用第 ${esc(r.reusedReviewRound)} 轮验收与双审</small>`:''}</div>
+    ${pr}${r.autoPublish && r.allowNonBlocking?'<small>发布规则 · 完成双审且无阻塞项时，可带 P2、P3 推送并评论</small>':''}${r.checkSummary?`<p>${esc(r.checkSummary)}</p>`:''}</div>`
 }
 function findingsList(r,prefix='findings') {
   if(!r.findings?.length) return ''
@@ -52,7 +58,9 @@ function findingsList(r,prefix='findings') {
       const owner=state.team.agents.find(a=>a.id===f.owner)?.name||f.owner
       return `<div class="finding">
         <div class="row">${checkBadge(f.status==='resolved'?['done','已解决']:['blocked','待处理'])}
+          ${['P0','P1','P2','P3'].includes(f.priority)?`<strong>${f.priority}</strong>`:''}
           <span>${esc(types[f.kind]||types.unknown)}</span>
+          ${f.status==='open' && f.failedTests>0?`<small>关联 ${count(f.failedTests)} 项测试失败</small>`:''}
           ${f.firstRound?`<small>第 ${esc(f.firstRound)} 轮发现</small>`:''}${owner?`<small>负责 · ${esc(owner)}</small>`:''}
         </div><b>${esc(f.id)}　${esc(f.title)}</b>${f.proof?`<p>${esc(f.proof)}</p>`:''}</div>`
     }).join('')}</details>`
@@ -73,7 +81,8 @@ function stageList(run) {
   const active=names.indexOf(run.stage)
   return names.map((k,i)=>{
     const check=k==='verify' && verificationState(run)
-    const needsWork=check && check[0]!=='done' || run.steps.some(s=>s.phase===k && (!s.round || s.round===run.round) && ['blocked','failed','stopped'].includes(s.status))
+    const evidenceRound=['verify','review','finish'].includes(k) && run.reusedReviewRound || run.round
+    const needsWork=check && check[0]!=='done' || run.steps.some(s=>s.phase===k && (!s.round || s.round===evidenceRound) && ['blocked','failed','stopped'].includes(s.status))
     const cls=needsWork?'attention':i<active||run.status==='done'?'complete':i===active?'active':''
     return `<span class="${cls}">${stageName(run,k)}</span>`
   }).join('')
@@ -83,13 +92,31 @@ function stepMeta(s) {
   const tokens=s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${usage([s]).text}`:'暂未上报用量'
   return `<small>${esc(s.path)}</small><small>${esc(source(s.provider).name)} · ${esc(s.model)} · ${tokens}</small>`
 }
+function commentLink(r) {
+  const url=r.commentUrl
+  if(typeof url!=='string' || !/^https:\/\/github\.com\/[a-z0-9-]+\/(?!\.{1,2}\/)[\w.-]+\/pull\/[1-9]\d*#issuecomment-[1-9]\d*$/i.test(url)) return ''
+  return url.split('#')[0].toLowerCase()===String(r.pullRequest).toLowerCase()?url:''
+}
+function publicationPanel(r) {
+  const link=commentLink(r)
+  if(!r.publication && !r.pullRequest) return ''
+  return `<div class="notice publication ${r.publishedWithIssues?'pending':''}">
+    <strong>${esc(r.publication||r.pullRequest)}</strong>
+    ${r.commit?`<small>提交 ${esc(r.commit.slice(0,12))}</small>`:''}
+    ${r.pullRequest?`<div class="row">${button('copy-pr','复制 PR 链接','copy','quiet')}
+      ${link?`<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">查看 PR 评论</a>
+      ${button('copy-comment','复制评论链接','copy','quiet')}`:''}</div>`:''}
+  </div>`
+}
 function recoveryPanel(r) {
-  if(!r.ended || !['blocked','failed','stopped'].includes(r.status)) return ''
+  if(!canRefine(r)) return ''
   const products=r.products||[], here=r.repo===state.project
+  const pendingComment=r.publishedWithIssues && r.pullRequest && !r.commentUrl
+  const retry=r.stage==='publish' && r.autoPublish && r.status!=='done' && (!r.pullRequest || pendingComment)
   return `<div class="recovery">
-    <div class="row"><div class="grow"><strong>${products.length?'已保留本轮改动和阶段报告':'已保留本轮记录'}</strong>
+    <div class="row"><div class="grow"><strong>${pendingComment?'PR 已更新，未完成项评论待确认':products.length?'已保留本轮改动和阶段报告':'已保留本轮记录'}</strong>
     <small>${here?'补充要求后另开一轮，原记录和工作区保持不变。':'请先切换到来源项目。'}</small></div>
-    ${r.stage==='publish' && r.autoPublish && !r.pullRequest?button('retry-publish:'+r.id,'仅重试发布','git','',state.busy||!here):''}
+    ${retry?button('retry-publish:'+r.id,'仅重试发布','git','',state.busy||!here):''}
     ${button('refine:'+r.id,'继续修复','edit','primary',state.busy||!here)}</div>
     ${products.map(p=>`<div class="product"><details><summary>${esc(p.label)} · ${count(p.count)} 个文件</summary>
     <pre>${esc(p.files.join('\n'))}${p.files.length<p.count?'\n… 仅展示前 80 个文件':''}</pre></details>
@@ -109,15 +136,13 @@ async function openPatch(key) {
 }
 function report(r) {
   return `<section class="panel report">
-    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)}${r.round?' · 第 '+esc(r.round)+' 轮':''} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
+    <div class="panelhead">${runBadge(r)}<strong>${taskType(r)}${r.round?' · 第 '+esc(r.round)+' 轮':''} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
     <p class="task">${esc(r.task)}</p>
     ${r.parentId?`<div class="row"><div class="grow"><small>本轮补充 · ${r.inherited==='none'?'仅需求和反馈':'沿用改动'}</small><p class="task">${esc(r.adjustment)}</p></div>
     ${button('record:'+r.parentId,'查看上一轮','arrow','quiet')}</div>`:''}
     <div class="phases">${stageList(r)}</div>
     ${checkReport(r)}${findingsList(r)}
-    ${r.publication?`<div class="notice"><strong>${esc(r.publication)}</strong>
-      ${r.pullRequest?button('copy-pr','复制 PR 链接','copy','quiet'):''}
-      ${r.commit?`<small>提交 ${esc(r.commit.slice(0,12))}</small>`:''}</div>`:''}
+    ${publicationPanel(r)}
     ${recoveryPanel(r)}
     ${r.worktreeMissing?'<small>工作树已清理或不可用 · 任务记录仍保留</small>':`<div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>`}${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}

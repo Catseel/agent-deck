@@ -10,7 +10,7 @@ namespace AgentDeck
         static void Assert(bool condition) { if (!condition) throw new Exception("Workflow assertion failed"); }
         static Map Record(string kind, string status, string id = "F1", string owner = "api")
         {
-            return new Map { { "id", id }, { "kind", kind }, { "owner", owner }, { "title", "Unit price" },
+            return new Map { { "id", id }, { "priority", "P2" }, { "failedTests", 0 }, { "kind", kind }, { "owner", owner }, { "title", "Unit price" },
                 { "proof", "save one valid fare row, then read it again" }, { "status", status } };
         }
         static void TestLegacyMerge()

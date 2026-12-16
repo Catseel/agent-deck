@@ -76,6 +76,15 @@ namespace AgentDeck
             Write(Path.Combine(root, @"tests\artifacts\test-results\20261216-162806-896\backend-module.trx"),
                 "<r><UnitTestResult testName='Example.MustPass(should-not-appear)' outcome='Failed'/></r>");
             Reject(() => IntegratedTests.ReadReport(summary, start, 1), "Example.MustPass");
+            try { IntegratedTests.ReadReport(summary, start, 1); throw new Exception("Expected failed suite"); }
+            catch (IntegratedTests.TestFailures ex) { Assert(ex.Count == 1, "Wrong classified test count"); }
+            foreach (int code in new[] { 1, 2 })
+            {
+                Write(summary, Fixture(fail:true, inconsistent:code == 1));
+                try { IntegratedTests.ReadReport(summary, start, code); throw new Exception("Invalid report accepted"); }
+                catch (IntegratedTests.TestFailures) { throw new Exception("Runner failure classified as releasable"); }
+                catch (InvalidOperationException) {}
+            }
         }
 
         static void Commands()

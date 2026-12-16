@@ -61,7 +61,9 @@ namespace AgentDeck
         {
             token.ThrowIfCancellationRequested();
             Json.Require(Git("branch", "--show-current") == run.branch && Git("rev-parse", "HEAD") == head &&
-                Git("write-tree") == run.reviewedTree && Git("diff", "--name-only", "--").Length == 0,
+                Git("write-tree") == run.reviewedTree && Git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--").Length == 0 &&
+                Git("ls-files", "--others", "--exclude-standard").Length == 0 &&
+                Git("ls-files", "-v", "-z").Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).All(s => s.StartsWith("H ")),
                 "审核后工作区、分支或基线有变化，已停止发布");
             Json.Require(Repository(Git("remote", "get-url", "--all", "origin")) == repo &&
                 String.Equals(Repository(Git("remote", "get-url", "--push", "--all", "origin")), repo, StringComparison.OrdinalIgnoreCase),
@@ -136,19 +138,41 @@ namespace AgentDeck
             return "已更新原 PR，审阅状态保持不变 · " + run.pullRequest;
         }
 
+        string WithComment(string repository, string message)
+        {
+            if (!PublishPolicy.HasOpen(run)) return message;
+            lock (gate) run.publishedWithIssues = true;
+            token.ThrowIfCancellationRequested();
+            var link = PrComment.Sync(run, repository, run.pullRequest, github);
+            lock (gate) run.commentUrl = link;
+            return message + "\n已在 PR 评论列出未完成项 · " + link;
+        }
+
+        string RetryComment()
+        {
+            var repo = Repository(Git("remote", "get-url", "--all", "origin"));
+            var head = String.IsNullOrEmpty(run.commit) ? run.targetHead : run.commit;
+            Validate(run.commit == "" ? run.revision : run.commit, repo);
+            Json.Require(String.Equals(repo, run.targetRepo, StringComparison.OrdinalIgnoreCase)
+                && PublishPolicy.HasOpen(run), "发布目标或未完成清单已变化");
+            var pr = TargetPull.Read(run, repo, github);
+            Json.Require(pr.Str("url") == run.pullRequest && pr.Str("headRefOid") == head &&
+                pr.Str("headRefName") == run.targetBranch && Object.Equals(pr.Get("isDraft"), run.targetDraft),
+                "PR 的提交、分支或审阅状态已变化，未补发评论");
+            return WithComment(repo, "已核对原 PR · " + run.pullRequest);
+        }
+
         public string Send(Action beforeCommit)
         {
-            var steps = run.steps.Where(s => s.round == run.round).ToArray();
-            Json.Require(run.autoPublish && steps.Any(s => s.phase == "review" && s.status == "done") &&
-                steps.Any(s => s.phase == "finish" && s.status == "done") &&
-                !steps.Any(s => s.status == "failed" || s.status == "blocked" || s.status == "stopped") &&
+            Json.Require(PublishPolicy.CanSend(run) &&
                 Regex.IsMatch(run.id, @"\A\d{8}-\d{6}-[a-f0-9]{6}\z") && run.branch == "codex/deck-" + run.id,
-                "必须完成本轮独立审核与总管复核，且只能发布本次任务分支");
-            Json.Require(run.round == 0 || (run.round > 0 && run.checkedTree == run.reviewedTree &&
-                !String.IsNullOrEmpty(run.checkedTree) && (run.checkStatus == "passed" || run.checkStatus == "skipped")),
-                "整合验收未完成或验收、审核代码树不一致，已停止发布");
+                "须有同一版本的完整验收与双审记录，且没有未处理的发布阻断项");
+            if (run.publishedWithIssues && !String.IsNullOrEmpty(run.pullRequest)) return RetryComment();
             if (run.targetPr != 0)
-                return SendTarget(beforeCommit, Repository(Git("remote", "get-url", "--all", "origin")));
+            {
+                var targetRepo = Repository(Git("remote", "get-url", "--all", "origin"));
+                return WithComment(targetRepo, SendTarget(beforeCommit, targetRepo));
+            }
             Json.Require(String.IsNullOrEmpty(run.targetHead), "任务缺少原 PR 编号，不创建重复 PR");
             var names = Git("diff", "--name-only", "-z", run.revision, run.reviewedTree, "--")
                 .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
@@ -162,9 +186,12 @@ namespace AgentDeck
                 + (names.Length > 1 ? " 等 " + names.Length + " 个文件" : "");
             var body = "## 改动说明\n\n本次团队开发涉及 " + names.Length + " 个文件。\n\n" +
                 String.Join("\n", names.Take(60).Select(n => "- " + Json.Encode(n).Replace("<", "&lt;").Replace("@", "＠"))) +
-                "\n\n## 完成项\n\n- [x] 集成开发工作树的改动\n- [x] 独立审核通过\n- [x] 总管复核通过\n\n" +
+                "\n\n## 完成项\n\n- [x] 集成开发工作树的改动\n" +
+                (PublishPolicy.HasOpen(run) ? "- [x] 已完成独立审核及总管复核\n- [ ] 尚有未完成项，合并前请核对 PR 评论。\n\n" :
+                    "- [x] 独立审核通过\n- [x] 总管复核通过\n\n") +
                 "## 验证记录\n\n- 基线 " + run.revision + "\n- 双重审核与提交的 Git 树一致，树 ID 为 " + run.reviewedTree +
                 (run.round == 0 ? "" : run.checkStatus == "passed" ? "\n- 整合验收通过，验收代码树与审核代码树一致。" :
+                    run.checkStatus == "failed" ? "\n- 整合验收未通过，仍有 " + run.failedTests + " 项测试失败。" :
                     "\n- 未配置项目测试门禁，仅完成整合代码树一致性检查。") +
                 "\n- 两次审核均针对集成差异。具体测试记录和审核报告保留在本机任务 " + run.id + "。\n\n" +
                 "## 截图与限制\n\n自动发布未上传本地截图或模型对话。请通过 Files changed 和仓库 CI 复核。";
@@ -193,11 +220,23 @@ namespace AgentDeck
             Json.Require(Regex.IsMatch(url, @"\Ahttps://github\.com/" + Regex.Escape(repo) + @"/pull/\d+\z", RegexOptions.IgnoreCase),
                 "无法确认 GitHub PR 地址");
             var pr = Json.Read<Map>(github(new[] { "pr", "view", url, "--repo", repo, "--json", fields }));
-            Json.Require(pr.Str("headRefOid") == run.commit && pr.Str("headRefName") == run.branch && pr.Str("baseRefName") == "main"
+            Json.Require(pr.Str("url") == url && pr.Str("headRefOid") == run.commit && pr.Str("headRefName") == run.branch && pr.Str("baseRefName") == "main"
                 && pr.Str("state") == "OPEN" && Object.Equals(pr.Get("isCrossRepository"), false)
                 && Object.Equals(pr.Get("isDraft"), open.Length == 0 ? false : open[0].Get("isDraft")), "PR 回读不匹配，请查看 GitHub");
-            lock (gate) run.pullRequest = url;
-            return (open.Length == 0 ? "已创建可审阅的 PR" : "已更新原 PR，审阅状态保持不变") + " · " + url;
+            lock (gate)
+            {
+                run.pullRequest = url;
+                if (PublishPolicy.HasOpen(run))
+                {
+                    run.targetPr = Int32.Parse(url.Substring(url.LastIndexOf('/') + 1));
+                    run.targetRepo = repo;
+                    run.targetBranch = run.branch;
+                    run.targetHead = run.commit;
+                    run.targetTree = run.reviewedTree;
+                    run.targetDraft = (bool)pr["isDraft"];
+                }
+            }
+            return WithComment(repo, (open.Length == 0 ? "已创建可审阅的 PR" : "已更新原 PR，审阅状态保持不变") + " · " + url);
         }
     }
 }

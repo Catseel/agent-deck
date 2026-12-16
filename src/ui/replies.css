@@ -32,7 +32,9 @@
 #launch #development-options label.inline {margin-top:12px}
 #launch #development-options .inline+small {margin-left:26px;line-height:1.6}
 #launch #development-options {margin-top:14px;padding:1px 0 12px;border-block:1px solid var(--line)}
+#publish-policy-hint[hidden] {display:none}
 #limits select {width:100%}
+#publish-help {margin-left:24px}
 #limits small {line-height:1.7}
 .avatar.verification {color:#2456b6;background:#e6edff}
 .local-check {cursor:default}
@@ -52,6 +54,10 @@
 #launch:has(.revision) .revision {margin:10px 0;padding:9px 13px}
 #launch:has(.revision) summary {padding:0}
 .report .notice small {display:block;margin-top:4px}
+.publication.pending {background:#fff6e2;color:#855111}
+.publication .row {justify-content:flex-start;gap:6px 14px;flex-wrap:wrap;margin-top:6px}
+.publication a {color:var(--brand);text-underline-offset:3px}
+.publication .quiet {padding:5px 0}
 .phases .attention {border-color:#e69632;color:#9c5d0b}
 dialog:has(.revision) {width:min(660px,95vw);padding:20px 26px}
 #launch:has(.revision) label {margin-top:12px;gap:5px}

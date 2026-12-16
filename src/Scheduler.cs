@@ -31,11 +31,17 @@ namespace AgentDeck
             properties = new { pass = new { type = "boolean" }, summary = new { type = "string" } }
         };
 
+        static readonly object FinalVerdict = new {
+            type = "object", additionalProperties = false, required = new[] { "pass", "summary", "issuesOnly" },
+            properties = new { pass = new { type = "boolean" }, summary = new { type = "string" }, issuesOnly = new { type = "boolean" } }
+        };
+
         public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null, Action<Step> archive = null, bool lowMemory = false)
         {
             this.lowMemory = lowMemory;
             run.round = Math.Max(1, run.round);
             run.lowMemory = lowMemory;
+            run.allowNonBlocking = team.allowNonBlocking;
             this.checkpoint = checkpoint;
             this.archive = archive;
             this.providers = providers;
@@ -160,11 +166,15 @@ namespace AgentDeck
         bool Check(Agent a, string phase, string prompt)
         {
             Step s = Add(a, phase, run.path);
-            var report = Json.Read<Map>(Call(s, prompt + "。返回 pass 和 summary，列出验证证据及限制。", Verdict));
+            bool final = phase == "finish";
+            var report = Json.Read<Map>(Call(s, prompt + (final
+                ? "。返回 pass、summary、issuesOnly。独立核实所有未完成项的级别和失败测试归因，列出证据及限制。" + IssueInstructions
+                : "。返回 pass 和 summary，列出验证证据及限制。"), final ? FinalVerdict : Verdict));
             Json.Require(report.Get("pass") is bool && report.Str("summary").Trim().Length > 0, "检查结果格式无效");
             bool pass = (bool)report["pass"];
             lock (gate)
             {
+                if (final) run.managerAllowsIssues = Object.Equals(report.Get("issuesOnly"), true);
                 s.result = Json.Clip(report.Str("summary"));
                 if (!pass) { s.status = "blocked"; s.detail = "未通过"; }
             }
@@ -374,7 +384,7 @@ namespace AgentDeck
                 status = approved ? "done" : "blocked";
                 if (approved && run.autoPublish)
                 {
-                    Phase("publish", "审核已通过，核对提交内容并准备 GitHub PR");
+                    Phase("publish", PublishPolicy.HasOpen(run) ? "有未完成项，核对代码并准备推送及评论" : "审核已通过，核对提交内容并准备 GitHub PR");
                     try
                     {
                         var publication = new Publication(run, gate, Token);
@@ -383,6 +393,11 @@ namespace AgentDeck
                             Recovery.ArchiveBeforePublish(Path.GetDirectoryName(Path.GetDirectoryName(root)), copy);
                             lock (gate) run.products = copy.products;
                         });
+                        if (PublishPolicy.HasOpen(run) && String.IsNullOrEmpty(run.commentUrl))
+                        {
+                            status = "blocked";
+                            outcome = message + "\n\n" + outcome;
+                        }
                         lock (gate) run.publication = message;
                         Log("调度器", message);
                     }
@@ -390,7 +405,7 @@ namespace AgentDeck
                     catch (Exception ex)
                     {
                         status = "failed";
-                        lock (gate) run.publication = "审核已通过，发布未完成 · " + Json.Clip(ex.Message, 800);
+                        lock (gate) run.publication = (PublishPolicy.PendingComment(run) ? "PR 已确认，未完成项评论待重试 · " : "发布未完成 · ") + Json.Clip(ex.Message, 800);
                         outcome = run.publication + "\n\n" + outcome;
                     }
                 }

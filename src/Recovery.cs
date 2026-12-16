@@ -22,7 +22,8 @@ namespace AgentDeck
         public static bool Eligible(Run run)
         {
             return run != null && !String.IsNullOrEmpty(run.ended) &&
-                (run.status == "blocked" || run.status == "failed" || run.status == "stopped");
+                (run.status == "blocked" || run.status == "failed" || run.status == "stopped" ||
+                 (run.status == "done" && run.publishedWithIssues));
         }
 
         static string Folder(string home, string id)
@@ -222,7 +223,8 @@ namespace AgentDeck
             {
                 Json.Require(next.targetPr == 0 || next.targetPr == previous.targetPr, "续修不能改指其他 PR");
                 next.targetPr = previous.targetPr;
-                next.targetHead = previous.targetHead;
+                next.targetHead = !String.IsNullOrEmpty(previous.pullRequest) && !String.IsNullOrEmpty(previous.commit)
+                    ? previous.commit : previous.targetHead;
                 next.targetBranch = previous.targetBranch;
                 next.targetRepo = previous.targetRepo;
             }

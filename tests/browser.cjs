@@ -131,16 +131,22 @@ async function main(){
     await click('nav:settings')
     assert.equal(await page.locator('[name=maxRounds]').inputValue(),'1')
     assert.equal(await page.locator('[name=checkMode]').inputValue(),'auto')
+    const policy=page.locator('[name=allowNonBlocking]')
+    assert.equal(await policy.isChecked(),false)
+    await policy.check()
     await page.locator('[name=checkMode]').selectOption('critical')
     await page.locator('[name=maxRounds]').fill('2')
     await page.locator('[name=totalBudget]').fill('800000')
     await saveParallel('2')
+    assert.ok(await policy.isChecked())
+    await page.locator('section.panel').filter({has:policy}).screenshot({path:path.join(output,'publish-policy.png')})
     const downloaded=page.waitForEvent('download')
     await click('export')
     const file=await (await downloaded).path()
     const config=JSON.parse(fs.readFileSync(file,'utf8'))
     assert.equal(config.parallel,2)
     assert.equal(config.checkMode,'critical')
+    assert.equal(config.allowNonBlocking,true)
     assert.equal(config.maxRounds,2)
     assert.equal(config.totalBudget,800000)
     assert.equal(config.agents.at(-1).testDesigner,true)
@@ -153,9 +159,12 @@ async function main(){
     assert.ok(!JSON.stringify(config).includes('encrypted'))
     assert.ok(!JSON.stringify(config).includes('open.bigmodel.cn'))
     assert.ok(!JSON.stringify(config).includes('Codx_worktree'))
+    await policy.uncheck()
     await saveParallel('1')
+    assert.equal(await policy.isChecked(),false)
     await page.locator('#file').setInputFiles(file)
     await page.waitForFunction(()=>document.querySelector('[name=parallel]').value==='2')
+    assert.ok(await policy.isChecked())
     await page.reload()
     await click('nav:team')
     assert.equal(await card.count(),1)
@@ -175,6 +184,12 @@ async function main(){
     assert.equal(await pr.evaluate(el=>el.validity.valid),false)
     await pr.fill('367')
     assert.match(await dialog.locator('#publish-action').textContent(),/更新原 PR/)
+    const autoPublish=dialog.locator('[name=autoPublish]'), hint=dialog.locator('#publish-policy-hint')
+    assert.ok(await hint.isVisible())
+    assert.match(await hint.innerText(),/P2、P3.*PR 评论/)
+    await autoPublish.uncheck()
+    assert.ok(await hint.isHidden())
+    await autoPublish.check()
     await dialog.locator('[name=reader]').selectOption('web')
     assert.equal(await pr.isVisible(),false)
     await dialog.locator('[name=reader]').selectOption('@lead')
@@ -254,7 +269,44 @@ async function main(){
     assert.match(cases[1],/未自动测试/)
     assert.match(cases[2],/未记录/)
     assert.ok(cases.every(s=>!s.includes('测试通过')))
+    const pullRequest='https://github.com/example/demo/pull/367'
+    const published={...prior,stage:'publish',status:'done',task:'测试记录 · 处理订单计价',
+      publishedWithIssues:true,allowNonBlocking:true,autoPublish:true,
+      checkStatus:'failed',checkSummary:'示例数据 · 1 项已有权限检查失败，原因已确认',
+      steps:[{...prior.steps[0],status:'blocked',detail:'1 项已有检查未通过'}],
+      pullRequest,commentUrl:pullRequest+'#issuecomment-1234',publication:'示例数据 · 已更新草稿 PR 并评论未完成项',
+      findings:[{...prior.findings[0],title:'补录改价后，应付金额仍是旧值',priority:'P2'},
+        {...prior.findings[0],id:'C3',title:'已有权限声明缺失',proof:'已有独立修复',kind:'existing',priority:'P3',failedTests:1},
+        {...prior.findings[1],priority:'P1'}]}
+    const showRun=run=>page.evaluate(r=>{selected=r;render()},run)
+    await showRun(published)
+    assert.match(await page.locator('.report .panelhead').innerText(),/已发布 · 待修复/)
+    assert.match(await page.locator('.check-summary').innerText(),/验收失败/)
+    assert.ok(await page.locator('[data-do^="refine:"]').isVisible())
+    assert.equal(await page.locator('[data-do^="retry-publish:"]').count(),0)
+    const link=page.locator('.publication a')
+    assert.equal(await link.getAttribute('href'),published.commentUrl)
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer')
+    assert.ok(await page.locator('[data-do=copy-comment]').isVisible())
+    if(!await page.locator('.findings').evaluate(el=>el.open)) await page.locator('.findings summary').click()
+    assert.match(await page.locator('.finding').first().innerText(),/P2/)
+    assert.match(await page.locator('.finding').nth(1).innerText(),/关联 1 项测试失败/)
+    await page.locator('.report').screenshot({path:path.join(output,'publish-example.png')})
+    for(const url of ['javascript:alert(1)','https://github.com.example.org/org/repo/pull/1#issuecomment-1',
+      pullRequest+'#issuecomment-1" onclick="alert(1)',pullRequest+'0#issuecomment-123']){
+      await showRun({...published,commentUrl:url})
+      assert.equal(await page.locator('.publication a,[data-do=copy-comment]').count(),0)
+    }
+    for(const status of ['failed','blocked','stopped']){
+      await showRun({...published,status,commentUrl:'',publication:'PR 已更新，未能确认评论'})
+      assert.ok(await page.locator('[data-do^="retry-publish:"]').isEnabled())
+    }
+    await showRun({...published,status:'failed',commentUrl:'',publishedWithIssues:false})
+    assert.equal(await page.locator('[data-do^="retry-publish:"]').count(),0)
+    await showRun({...published,status:'failed',commentUrl:'',autoPublish:false})
+    assert.equal(await page.locator('[data-do^="retry-publish:"]').count(),0)
     await click('back')
+    console.log('PASS optional PR policy, pending publication, comment validation and retry controls')
     const legacy={...prior,targetPr:0,targetHead:'',targetBranch:'',products:[{key:'result',label:'已保存',count:2}]}
     const openLegacy=async()=>{
       await page.evaluate(r=>newTask(r.task,'','',r,'修复回归'),legacy)

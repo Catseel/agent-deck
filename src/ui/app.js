@@ -112,7 +112,7 @@ function verificationCard() {
   const run=state.current?.repo===state.project?state.current:null
   const step=run?.steps.filter(s=>s.phase==='verify' && (!run.round || s.round===run.round)).at(-1)
   const check=run && verificationState(run)
-  const mode=state.team.checkMode==='critical'?'必须通过 critical':'自动识别 critical'
+  const mode=checkModeLabel(state.team)
   return `<div class="node local-check ${step?.status==='running'?'running':''}">
     <div class="row">${avatar({role:'verification'})}<div class="grow"><strong class="truncate">本机测试</strong><small class="truncate">${mode}</small></div></div>
     <div class="row meta">${check?checkBadge(check):badge(step?.status||'idle')}<span>0 tokens</span></div></div>`
@@ -228,6 +228,9 @@ function diskTotal() {
   $('disk-total').textContent='预计释放 '+diskSize(total)
   if($('disk-submit')) $('disk-submit').disabled=!total
 }
+function checkModeLabel(team) {
+  return team.checkMode==='critical'?(team.allowNonBlocking?'必须运行 critical':'必须通过 critical'):'自动识别 critical'
+}
 function settings() {
   const {env,team,busy}=state
   return `${projectPanel()}${storagePanel()}${memoryPanel()}${scanPanel()}${setupPanel()}<section class="panel box"><div class="row"><h2>${icon('monitor')}本机环境</h2>${button('probe','重新检查','refresh','',env.checking)}</div>
@@ -237,11 +240,13 @@ function settings() {
     <section class="panel box"><h2>${icon('settings')}协作流程与用量限制</h2>
     <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel',state.performance.low?'标准模式并行数':'开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
     <div class="fields">
-      <label>整合验收<select name="checkMode"><option value="auto">自动识别</option><option value="critical" ${team.checkMode==='critical'?'selected':''}>必须通过 critical</option></select></label>
+      <label>整合验收<select name="checkMode"><option value="auto">自动识别</option><option value="critical" ${team.checkMode==='critical'?'selected':''}>必须运行 critical</option></select></label>
       <label>最多开发轮数（含首轮）<input name="maxRounds" required type="number" min="1" max="5" value="${team.maxRounds??1}"></label>
       <label>单次任务 Token 总预算<input name="totalBudget" required type="number" min="0" max="100000000" value="${team.totalBudget??0}"></label>
     </div>
     <small>仅对可信项目启用开发。已初始化的 Travis 项目获授权后，将在本机运行整合后的 critical 测试。自动模式未识别测试时，由审核员只读验收并标明缺少自动测试。强制模式下缺少测试会阻止发布。</small>
+    <label class="inline" for="publish-policy"><input id="publish-policy" name="allowNonBlocking" type="checkbox" aria-describedby="publish-help" ${team.allowNonBlocking?'checked':''}>无 P1 时允许推送并评论</label>
+    <small id="publish-help">仅对开启自动发布的任务生效。优先返修，双审完成后如仅剩 P2、P3，可推送并在 PR 评论中列出未完成项。P0、P1、未分级问题、环境阻断或原因不明的测试失败仍会阻止发布。</small>
     <small>默认只开发 1 轮。设置 2 至 5 轮后，审核未通过且责任人明确时可自动返工，可能增加用量。达到轮数后仍可手动继续。</small>
     <small>总预算为 0 表示不限，成员预算可在「Agent 管理」设置。用量按上报统计，并行调用可能超额。启动间隔不限制模型内部请求。</small>
     <button class="primary">保存限制</button></fieldset></form></section>
@@ -399,6 +404,11 @@ document.addEventListener('click', async e=>{
       await sync(true)
       break
     case 'copy-pr': await navigator.clipboard.writeText((selected||state.current).pullRequest); info('PR 地址已复制'); break
+    case 'copy-comment': {
+      const url=commentLink(selected||state.current)
+      if(url) { await navigator.clipboard.writeText(url); info('评论链接已复制') }
+      break
+    }
     case 'patch': await openPatch(id); break
     case 'refine': {
       const r=await api('continuation',{id})
@@ -467,8 +477,8 @@ document.addEventListener('submit',async e=>{
     const trees=$('disk-trees')?.checked
     if(keys.length && confirm('清理所选 '+keys.length+' 个工作树的可重建文件'+(trees?'，同时移除其中的干净工作树':'')+'？此操作无法撤销。')) await storageScan({keys,trees})
   } else if(e.target.id==='limits') {
-    const {checkMode,...limits}=data
-    await save({...state.team,checkMode,...Object.fromEntries(Object.entries(limits).map(([k,v])=>[k,Number(v)]))})
+    const {checkMode,allowNonBlocking,...limits}=data
+    await save({...state.team,checkMode,allowNonBlocking:allowNonBlocking==='on',...Object.fromEntries(Object.entries(limits).map(([k,v])=>[k,Number(v)]))})
   } else if(e.target===$('launch')) {
     const draft=e.submitter?.value==='draft'
     data.reader=data.reader||''

@@ -349,10 +349,10 @@ namespace AgentDeck
         {
             Json.Require(!Busy, "请等待当前任务结束");
             var item = Previous(id);
-            Json.Require(item.stage == "publish" && item.autoPublish && String.IsNullOrEmpty(item.pullRequest)
+            Json.Require(item.stage == "publish" && item.autoPublish && (String.IsNullOrEmpty(item.pullRequest) || PublishPolicy.PendingComment(item))
                 && Homes.Any(h => String.Equals(item.path, Path.Combine(h, "work", item.id, "result"), StringComparison.OrdinalIgnoreCase))
                 && System.Text.RegularExpressions.Regex.IsMatch(item.reviewedTree, @"\A[a-f0-9]{40,64}\z"),
-                "仅可重试本项目已通过审核但发布中断的任务");
+                "仅可重试本项目已核验且发布中断的任务");
             Json.Require(Processes.Git(project, shutdown.Token, "rev-parse", "--path-format=absolute", "--git-common-dir") ==
                 Processes.Git(item.path, shutdown.Token, "rev-parse", "--path-format=absolute", "--git-common-dir"), "结果工作树不属于此项目");
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
@@ -380,7 +380,7 @@ namespace AgentDeck
                     item.status = status;
                     item.ended = DateTime.Now.ToString("o");
                     item.publication = result;
-                    item.outcome = item.steps.Where(s => s.phase == "finish").Select(s => s.result).LastOrDefault() ?? result;
+                    if (!item.publishedWithIssues) item.outcome = item.steps.Where(s => s.phase == "finish").Select(s => s.result).LastOrDefault() ?? result;
                     item.log.Insert(0, new Entry { actor = "调度器", text = result });
                     var path = Path.Combine(history, item.id + ".json");
                     try { Json.Save(path, item); }

@@ -11,14 +11,16 @@ namespace AgentDeck
         static readonly string[] Kinds = { "regression", "missing", "existing", "environment", "unknown" };
 
         static readonly object ReviewSchema = new {
-            type = "object", additionalProperties = false, required = new[] { "pass", "summary", "findings" },
+            type = "object", additionalProperties = false, required = new[] { "pass", "summary", "findings", "issuesOnly" },
             properties = new {
-                pass = new { type = "boolean" }, summary = new { type = "string" },
+                pass = new { type = "boolean" }, issuesOnly = new { type = "boolean" }, summary = new { type = "string" },
                 findings = new { type = "array", items = new {
                     type = "object", additionalProperties = false,
-                    required = new[] { "id", "title", "kind", "owner", "proof", "status" },
+                    required = new[] { "id", "title", "kind", "owner", "proof", "status", "priority", "failedTests" },
                     properties = new {
                         id = new { type = "string" }, title = new { type = "string" },
+                        priority = new { type = "string", @enum = new[] { "P0", "P1", "P2", "P3", "unknown" } },
+                        failedTests = new { type = "integer" },
                         kind = new { type = "string", @enum = Kinds }, owner = new { type = "string" },
                         proof = new { type = "string" }, status = new { type = "string", @enum = new[] { "open", "resolved" } }
                     }
@@ -57,7 +59,15 @@ namespace AgentDeck
                     && Kinds.Contains(data.Str("kind")) && !String.IsNullOrWhiteSpace(data.Str("title"))
                     && !String.IsNullOrWhiteSpace(data.Str("proof")) && (status == "resolved" || status == "open"),
                     "审核问题必须有唯一编号、分类和复验证据");
+                var priority = data.Str("priority");
+                var failures = data.Get("failedTests");
+                Json.Require(new[] { "P0", "P1", "P2", "P3", "unknown" }.Contains(priority) &&
+                    failures is int && (int)failures >= 0 && (status == "open" || (int)failures == 0),
+                    "问题优先级或关联失败用例数量无效");
+                if (prior != null && prior.status == "open" && status == "open" &&
+                    (prior.priority == "P0" || prior.priority == "P1") && priority != "P0") priority = prior.priority;
                 next[id] = new Finding {
+                    priority = priority, failedTests = (int)failures, verifiedRound = round,
                     id = id, title = Json.Clip(data.Str("title"), 180), kind = data.Str("kind"),
                     owner = Json.Clip(data.Str("owner").Trim(), 40), proof = Json.Clip(data.Str("proof"), 700),
                     status = status, firstRound = prior == null ? round : prior.firstRound
@@ -84,12 +94,20 @@ namespace AgentDeck
             return plan;
         }
 
+        const string IssueInstructions =
+            "pass 表示本轮是否完全通过。issuesOnly 是单独的风险确认，不代表验收通过。仅当未完成项全部明确为 P2 或 P3，"
+            + "没有 P0、P1、未知风险、环境阻断、未列出的阻断项，且每个失败测试均已核对归因到对应问题时，issuesOnly 才能为 true。"
+            + "不确定时返回 false。禁止为推送降级或遗漏问题。";
+
         bool Review(Agent reviewer, Agent[] workers, string evidence)
         {
             var s = Add(reviewer, "review", run.path);
             var prompt = "只读审核 git diff --cached HEAD。对照基线、原 PR 和当前整合版，先逐项复验上轮问题，避免重复列出同一根因。"
                 + "按用户验收路径检查跨端读写、数据持久化与回归，不要只看正常流程。"
-                + "返回 pass、summary、findings 数组。每项 id 为稳定英文短编号（如 F1），旧问题沿用 id。"
+                + "返回 pass、issuesOnly、summary、findings 数组。" + IssueInstructions +
+                "每项 id 为稳定英文短编号（如 F1），旧问题沿用 id。逐项复核所有未解决项，不得漏报。" +
+                "priority 为 P0、P1、P2、P3 或 unknown。P0 为紧急、P1 为严重，P2 为一般，P3 为轻微。" +
+                "title 只写可公开的简短问题描述，不含级别、账号、路径、密钥或内部数据。每项 failedTests 为本轮正式 critical 失败中明确归因于该项的测试个数，不重复计数，无关项及已解决项填 0。"
                 + "title 简述问题，proof 要给文件位置和复现方式或修复后通过的证据；status 为 open 或 resolved。"
                 + "kind 取 regression 本轮引入、missing 需求遗漏、existing 既有问题、environment 环境、unknown 待查。"
                 + "owner 填负责开发成员 id，无法确定留空。不要把历史风险当作本轮新增回归，涉及严重风险须明确是否阻止发布。"
@@ -103,6 +121,7 @@ namespace AgentDeck
             lock (gate)
             {
                 run.findings = records;
+                run.reviewerAllowsIssues = Object.Equals(report.Get("issuesOnly"), true);
                 s.result = Json.Clip(report.Str("summary")) + (open.Length == 0 ? "" : "\n未复验通过 · " + String.Join("、", open));
                 if (!pass) { s.status = "blocked"; s.detail = "未通过"; }
             }

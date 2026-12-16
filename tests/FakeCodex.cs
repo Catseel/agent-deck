@@ -73,7 +73,7 @@ class FakeCodex
                                 throw new InvalidOperationException("Missing code or feedback");
                             File.WriteAllText(directory + ".revised.txt", "updated");
                         }
-                        else File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
+                        else if (directory != "dev-3" || !task.Contains("UNCHANGED")) File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
                         if (task.Contains("PARTIAL_FAIL")) return;
                         result = "offline fixture " + directory;
                     }
@@ -97,13 +97,21 @@ class FakeCodex
                     else if (task.Contains("只读分析需求与项目"))
                         result = task.Contains("TEST_LONG") ? "长回复开头\n" + new string('文', 16000) + "\n长回复末尾"
                             : "测试项目结构清晰，建议补充构建与异常处理测试。";
+                    else if (task.Contains("ISSUE_POLICY") && task.Contains("只读审核"))
+                    {
+                        result = json.Serialize(new { pass = false, issuesOnly = true, summary = "reviewed with issues", findings = new[] {
+                            new { id = "qty", title = "count", priority = task.Contains("URGENT") ? "P1" : "P2",
+                                failedTests = 0, kind = "missing", owner = "api", proof = "one test", status = "open" } } });
+                    }
+                    else if (task.Contains("ISSUE_POLICY") && task.Contains("只读核对 git diff"))
+                        result = json.Serialize(new { pass = false, issuesOnly = !task.Contains("VETO"), summary = "final" });
                     else if (task.Contains("AUTO_FIX") && task.Contains("只读审核"))
                     {
                         if (!File.Exists("dev-1.txt") || !File.Exists("dev-2.txt") || !task.Contains("整合版本"))
                             throw new InvalidOperationException("Reviewer did not see integrated code");
                         var pass = File.Exists("dev-3.txt");
                         result = json.Serialize(new { pass, summary = pass ? "fixed" : "reproduce single fare", findings = new[] {
-                            new { id = "single-fare", title = "single fare", kind = "regression", owner = "api",
+                            new { id = "single-fare", priority = "P2", failedTests = 0, title = "single fare", kind = "regression", owner = "api",
                                 proof = "test one row", status = pass ? "resolved" : "open" } } });
                     }
                     else if (task.Contains("MUTATE_AFTER_CHECK") && task.Contains("只读审核"))

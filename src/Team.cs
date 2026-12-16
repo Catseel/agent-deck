@@ -49,6 +49,7 @@ namespace AgentDeck
     {
         public int version = 1, parallel = 3, spacing = 2, timeout = 30;
         public string checkMode = "auto";
+        public bool allowNonBlocking;
         public int maxRounds = 1, totalBudget;
         public List<Agent> agents = new List<Agent>();
         // Separate from the task roster. Older exported teams get this default on load.
@@ -124,7 +125,8 @@ namespace AgentDeck
     public sealed class Finding
     {
         public string id, title, kind, owner, proof, status;
-        public int firstRound;
+        public string priority = "";
+        public int firstRound, verifiedRound, failedTests;
     }
 
     public class Run
@@ -132,7 +134,7 @@ namespace AgentDeck
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
         public bool allowDevelopment, lowMemory;
-        public int round, targetPr;
+        public int round, targetPr, reusedReviewRound;
         public string targetHead = "", targetBranch = "", targetRepo = "", targetTree = "";
         public bool targetDraft;
         public string checkSummary = "", checkStatus = "", checkedTree = "";
@@ -146,6 +148,9 @@ namespace AgentDeck
         public List<WorkProduct> products = new List<WorkProduct>();
         public string priorInstructions = "", originalTask = "", reviewContext = "", rootId = "";
         public bool autoPublish = true;
+        public bool allowNonBlocking, reviewerAllowsIssues, managerAllowsIssues, publishedWithIssues;
+        public int failedTests;
+        public string commentUrl = "";
         public string commit = "", pullRequest = "", publication = "", reviewedTree = "";
         internal string priorReport = "";
         internal string[] carry = new string[0];
@@ -165,7 +170,7 @@ namespace AgentDeck
         }
         public object Brief()
         {
-            return new { id, repo, reader, parentId, rootId, targetPr, round, files = products.Sum(x => x.count), subject = Json.Clip(String.IsNullOrEmpty(originalTask) ? task : originalTask, 100), task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, Tokens };
+            return new { id, repo, reader, parentId, rootId, targetPr, round, files = products.Sum(x => x.count), subject = Json.Clip(String.IsNullOrEmpty(originalTask) ? task : originalTask, 100), task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, publishedWithIssues, Tokens };
         }
     }
 }

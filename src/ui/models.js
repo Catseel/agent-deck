@@ -299,8 +299,10 @@ function setLaunchTarget(form,enabled) {
     trust.checked=false
     try { trust.checked=!!scope && localStorage.getItem(scope)==='yes' } catch {}
   }
-  $('publish-action').textContent=pr.value?
-    '双重审核通过后自动提交并更新原 PR，保持审阅状态':'双重审核通过后自动提交、推送并创建 PR'
+  const relaxed=state.team.allowNonBlocking
+  $('publish-action').textContent=(relaxed?'':'双重审核通过后')+
+    (pr.value?'自动提交并更新原 PR，保持审阅状态':'自动提交、推送并创建 PR')
+  $('publish-policy-hint').hidden=!relaxed || !form.elements.autoPublish.checked
   const code=pr.value?'目标 PR':'项目'
   $('trust-scope').textContent=`可执行 Agent 和${code}代码。仅为此${code}记住选择。`+
     (trust.checked?'':'如需 critical，未授权将停止验收。')
@@ -355,7 +357,7 @@ function revisionFields(prior,adjustment,inherited) {
 
 function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='', publish=true, targetPr=0) {
   if(!state.project) return projectEditor(true,draft,reader)
-  const sources=state.history.filter(r=>r.repo===state.project && r.ended && ['blocked','failed','stopped'].includes(r.status))
+  const sources=state.history.filter(r=>r.repo===state.project && canRefine(r))
   if(prior && !sources.some(r=>r.id===prior.id)) sources.unshift(prior)
   const locked=prior?.targetPr>0
   if(locked) reader=''
@@ -389,7 +391,8 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
       <label class="inline"><input type="checkbox" name="trustChecks">信任本项目，允许在本机运行整合测试</label>
       <small id="trust-scope"></small>
       <label class="inline" id="pr-option"><input type="checkbox" name="autoPublish" ${publish?'checked':''}><span id="publish-action"></span></label>
-      <small>开发上限 ${state.team.maxRounds??1} 轮${state.team.maxRounds>1?'，含自动返工':''} · ${state.team.checkMode==='critical'?'必须通过 critical':'自动识别 critical'} · ${state.team.totalBudget?count(state.team.totalBudget)+' tokens':'任务总预算不限'}</small>
+      <small id="publish-policy-hint" hidden>优先返修。完成双审后仅剩 P2、P3 且测试失败原因已核实时，可推送并在 PR 评论中列出未完成项。</small>
+      <small>开发上限 ${state.team.maxRounds??1} 轮${state.team.maxRounds>1?'，含自动返工':''} · ${checkModeLabel(state.team)} · ${state.team.totalBudget?count(state.team.totalBudget)+' tokens':'任务总预算不限'}</small>
     </div>
     <small id="launch-ready" class="invalid"></small><div class="notice" id="routing"></div>`,
     button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>'+(prior?'启动新一轮':'启动任务')+'</button>', 'launch')
@@ -420,6 +423,7 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
     launch.elements.task.value=prior.originalTask
     launch.elements.task.focus()
   }
+  launch.elements.autoPublish.onchange=refreshLaunch
   launch.elements.reader.onchange=refreshLaunch
   $('launch').elements.allowDevelopment.onchange=refreshLaunch
   refreshLaunch()

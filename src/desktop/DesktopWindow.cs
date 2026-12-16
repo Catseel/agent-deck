@@ -64,7 +64,13 @@ namespace AgentDeck
                 settings.IsSwipeNavigationEnabled = false;
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
                 core.WebResourceRequested += Serve;
-                core.NewWindowRequested += (s, a) => a.Handled = true;
+                core.NewWindowRequested += (s, a) => {
+                    a.Handled = true;
+                    if (!a.IsUserInitiated || !System.Text.RegularExpressions.Regex.IsMatch(a.Uri ?? "",
+                        @"\Ahttps://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9]\d*#issuecomment-[1-9]\d*\z")) return;
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(a.Uri) { UseShellExecute = true }); }
+                    catch (System.ComponentModel.Win32Exception) { MessageBox.Show(this, "无法打开浏览器，请复制评论链接。", Text); }
+                };
                 core.PermissionRequested += (s, a) => a.State = CoreWebView2PermissionState.Deny;
                 core.NavigationStarting += (s, a) => {
                     if (a.Uri != Origin + "/" && a.Uri != Origin + "/#" + session) a.Cancel = true;
