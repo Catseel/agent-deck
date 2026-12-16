@@ -12,6 +12,7 @@ namespace AgentDeck
     {
         public string id, task, repo, reader, saved, parentId, adjustment, inherited;
         public bool autoPublish = true;
+        public int targetPr;
     }
 
     sealed class ConsoleHost : IDisposable
@@ -188,7 +189,7 @@ namespace AgentDeck
                 Json.Require(req.Str("repo") == project && project != "", "请确认当前项目目录");
                 var adjustment = req.Str("adjustment").Trim();
                 Json.Require(adjustment.Length <= 4000, "补充要求最多 4000 字");
-                next.Insert(0, new Draft { autoPublish = !Object.Equals(req.Get("autoPublish"), false), parentId = req.Str("parentId"), adjustment = adjustment, inherited = req.Str("inherited"), id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
+                next.Insert(0, new Draft { targetPr = TargetNumber(req), autoPublish = !Object.Equals(req.Get("autoPublish"), false), parentId = req.Str("parentId"), adjustment = adjustment, inherited = req.Str("inherited"), id = item == null ? Guid.NewGuid().ToString("N") : id, repo = project,
                     reader = req.Str("reader"), task = text, saved = DateTime.Now.ToString("o") });
             }
             Json.Save(draftFile, next);
@@ -261,7 +262,16 @@ namespace AgentDeck
             }
             if (String.IsNullOrEmpty(run.originalTask)) run.originalTask = cursor.task;
             if (String.IsNullOrEmpty(run.rootId)) run.rootId = cursor.id;
+            run.lineageDepth = visited.Count;
             return run;
+        }
+
+        static int TargetNumber(Map request)
+        {
+            var value = request.Get("targetPr");
+            if (value == null) return 0;
+            Json.Require(value is int && (int)value >= 0, "PR 编号必须是正整数，留空表示不指定");
+            return (int)value;
         }
 
         void Start(Map request)
@@ -279,11 +289,26 @@ namespace AgentDeck
             Json.Require(task.Length > 0 && task.Length <= 16000, "请输入 1 至 16000 字的任务描述");
             var next = new Run { repo = Path.GetFullPath(repo), task = task, reader = reader };
             string parent = request.Str("parentId");
+            next.targetPr = TargetNumber(request);
+            next.preferInherited = Object.Equals(request.Get("preferInherited"), true);
+            next.trustChecks = Object.Equals(request.Get("trustChecks"), true);
             next.autoPublish = !Object.Equals(request.Get("autoPublish"), false);
             if (parent == "" && reader == "" && System.Text.RegularExpressions.Regex.IsMatch(task, @"(上一[条轮次个]|上次|上轮).{0,24}(审核|没[有能]*通过|未通过|修复)|继续修复上"))
                 throw new InvalidOperationException("请选择要接续的任务，核对原需求和文件数后再启动。");
             if (parent != "")
-                Recovery.Configure(home, next, Previous(parent), request.Str("inherited"), request.Str("adjustment").Trim());
+            {
+                var prior = Previous(parent);
+                Recovery.Configure(home, next, prior, request.Str("inherited"), request.Str("adjustment").Trim());
+                next.resolutionBase = prior.resolutionBase;
+                if (next.carry.Length != 0) next.conflictNotice = prior.conflictNotice;
+            }
+            if (reader == "" || (reader == "@lead" && Object.Equals(request.Get("allowDevelopment"), true)))
+            {
+                if (next.autoPublish && next.targetPr == 0 && System.Text.RegularExpressions.Regex.IsMatch(task + " " + next.originalTask,
+                    @"(?i)(?:当前|现有|已有|这个|该|原)\s*(?:的\s*)?PR(?![a-z])|(?:修复|更新|继续|完善|修改|补充|审核|fix|update|review)\s*(?:PR\s*#?\s*[1-9]\d*|https://github\.com/[^/\s]+/[^/\s]+/pull/\d+)"))
+                    throw new InvalidOperationException("任务涉及已有 PR，请先填写目标 PR 编号，避免错误创建新 PR。");
+            }
+            else Json.Require(next.targetPr == 0, "指定目标 PR 时请选择团队开发或允许总管派发开发");
             var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
             if (draft != null && draft.repo == repo) DraftAction(request, true);
             current = next;

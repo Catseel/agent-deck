@@ -15,24 +15,71 @@ function sessionEntry() {
     <small>${state.project?'查看当前项目及其 Git 工作树的 Codex 记录':'选择本地项目后可查看 Codex 记录'}</small></div>
     ${button('conversations','查看会话','arrow','',!state.project)}</section>`
 }
-function stageName(run,key) { return key==='develop' && run.lowMemory?'顺序开发':stages[key] }
+function stageName(run,key) { return key==='develop' && run.lowMemory?'顺序开发':stages[key]||'处理中' }
+function verificationState(run) {
+  const changed=run.checkedTree && run.reviewedTree && run.checkedTree!==run.reviewedTree
+  if(changed || run.checkStatus==='changed') return ['failed','版本已变更']
+  if(run.checkStatus==='passed' && run.checkedTree) return ['done','测试通过']
+  if(run.checkStatus==='failed') return ['failed','验收失败']
+  if(run.checkStatus==='skipped') return ['blocked','未自动测试']
+  if(run.checkStatus==='unavailable' || run.checkStatus==='passed') return ['blocked','缺少验证']
+  return null
+}
+function checkBadge([tone,label]) {
+  return `<span class="badge ${tone}"><i></i>${label}</span>`
+}
+function checkReport(r) {
+  const state=verificationState(r)
+  const pr=r.targetPr>0?`<small>目标 PR #${esc(r.targetPr)}${r.targetHead?` · ${esc(r.targetBranch)} · ${esc(r.targetHead.slice(0,8))}${r.targetDraft?' · 草稿':''}`:''}</small>`:''
+  if(!state) {
+    const legacy=r.ended && !r.round && r.steps.some(s=>s.phase==='review')
+    return pr+(legacy?'<small>历史任务未记录整合后的自动测试结果</small>':'')
+  }
+  const version=(label,hash)=>hash?`<small>${label} <code title="${esc(hash)}">${esc(hash.slice(0,10))}</code></small>`:''
+  return `<div class="check-summary">
+    <div class="row"><strong>整合验收</strong>${checkBadge(state)}
+      ${version('验收版本',r.checkedTree)}${version('审核版本',r.reviewedTree)}</div>
+    ${pr}${r.checkSummary?`<p>${esc(r.checkSummary)}</p>`:''}</div>`
+}
+function findingsList(r,prefix='findings') {
+  if(!r.findings?.length) return ''
+  const types={regression:'新增回归',existing:'已有问题',missing:'修复遗漏',environment:'环境阻断',unknown:'待分类'}
+  const open=r.findings.filter(f=>f.status!=='resolved')
+  const done=r.findings.filter(f=>f.status==='resolved')
+  return `<details class="findings" id="${prefix}-${esc(r.id)}">
+    <summary>跨轮问题清单 · ${open.length} 项待处理 · ${done.length} 项已解决</summary>
+    ${[...open,...done].map(f=>{
+      const owner=state.team.agents.find(a=>a.id===f.owner)?.name||f.owner
+      return `<div class="finding">
+        <div class="row">${checkBadge(f.status==='resolved'?['done','已解决']:['blocked','待处理'])}
+          <span>${esc(types[f.kind]||types.unknown)}</span>
+          ${f.firstRound?`<small>第 ${esc(f.firstRound)} 轮发现</small>`:''}${owner?`<small>负责 · ${esc(owner)}</small>`:''}
+        </div><b>${esc(f.id)}　${esc(f.title)}</b>${f.proof?`<p>${esc(f.proof)}</p>`:''}</div>`
+    }).join('')}</details>`
+}
 function stageList(run) {
   if(run.stage==='waiting') return run.status==='running'?'<small>其他节省内存窗口完成后会自动开始。停止任务即可退出排队。</small>':''
   const names=['prepare']
+  if(run.targetPr>0 || run.stage==='target') names.push('target')
   if(run.reader==='@lead') names.push('route')
-  if(!run.reader || run.steps.some(s=>s.phase==='environment') || run.stage==='environment')
-    names.push('environment','plan','develop','integrate','review','finish')
+  if(!run.reader || run.steps.some(s=>s.phase==='environment') || run.stage==='environment') {
+    names.push('environment','plan','develop','integrate')
+    if(run.status==='running' || run.round || run.checkStatus || run.steps.some(s=>s.phase==='verify')) names.push('verify')
+    names.push('review','finish')
+  }
   else if(run.reader!=='@lead') names.push('inspect')
   else if(run.steps.some(s=>s.phase==='consult') || run.stage==='consult') names.push('consult','synthesis')
   if(run.stage==='publish') names.push('publish')
   const active=names.indexOf(run.stage)
   return names.map((k,i)=>{
-    const needsWork=run.steps.some(s=>s.phase===k && ['blocked','failed','stopped'].includes(s.status))
+    const check=k==='verify' && verificationState(run)
+    const needsWork=check && check[0]!=='done' || run.steps.some(s=>s.phase===k && (!s.round || s.round===run.round) && ['blocked','failed','stopped'].includes(s.status))
     const cls=needsWork?'attention':i<active||run.status==='done'?'complete':i===active?'active':''
     return `<span class="${cls}">${stageName(run,k)}</span>`
   }).join('')
 }
 function stepMeta(s) {
+  if(s.phase==='verify') return `<small>${esc(s.path)}</small><small>本机整合测试 · 不消耗模型用量</small>`
   const tokens=s.metered?`输入 ${count(s.input)}（含缓存 ${count(s.cached)}） · 输出 ${count(s.output)} · 合计 ${usage([s]).text}`:'暂未上报用量'
   return `<small>${esc(s.path)}</small><small>${esc(source(s.provider).name)} · ${esc(s.model)} · ${tokens}</small>`
 }
@@ -62,20 +109,21 @@ async function openPatch(key) {
 }
 function report(r) {
   return `<section class="panel report">
-    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
+    <div class="panelhead">${badge(r.status)}<strong>${taskType(r)}${r.round?' · 第 '+esc(r.round)+' 轮':''} · ${stageName(r,r.stage)}</strong><small>${shortDate(r.started)} · ${duration(r)} · ${usage(r.steps).text} tokens</small></div>
     <p class="task">${esc(r.task)}</p>
     ${r.parentId?`<div class="row"><div class="grow"><small>本轮补充 · ${r.inherited==='none'?'仅需求和反馈':'沿用改动'}</small><p class="task">${esc(r.adjustment)}</p></div>
     ${button('record:'+r.parentId,'查看上一轮','arrow','quiet')}</div>`:''}
     <div class="phases">${stageList(r)}</div>
+    ${checkReport(r)}${findingsList(r)}
     ${r.publication?`<div class="notice"><strong>${esc(r.publication)}</strong>
       ${r.pullRequest?button('copy-pr','复制 PR 链接','copy','quiet'):''}
       ${r.commit?`<small>提交 ${esc(r.commit.slice(0,12))}</small>`:''}</div>`:''}
     ${recoveryPanel(r)}
     ${r.worktreeMissing?'<small>工作树已清理或不可用 · 任务记录仍保留</small>':`<div class="path"><small>${icon('folder',15)} ${esc(r.path || r.repo)}</small>${button('path','复制路径','copy','quiet')}</div>`}${r.branch?`<small>${icon('git',15)} ${esc(r.branch)} · ${esc(r.revision?.slice(0,8))}</small>`:''}
     ${r.outcome?`<pre>${esc(r.outcome)}</pre>`:''}
-    ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${esc(s.name)} · ${stageName(r,s.phase)}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
+    ${r.steps.map((s,i)=>`<div class="step-row"><details id="step-${i}"><summary>${s.round?'第 '+esc(s.round)+' 轮 · ':''}${esc(s.name)} · ${stageName(r,s.phase)}　${badge(s.status)} <small>${esc(s.detail)} · ${usage([s]).text} tokens</small></summary>
       ${stepMeta(s)}${s.assignment?`<p>分工　${esc(s.assignment)}</p>`:''}</details>
-      ${button('reply:'+i,s.model==='本地校验'?'查看报告':'查看回复','chat','step-link')}</div>`).join('')}
+      ${button('reply:'+i,s.phase==='verify'||s.model==='本地校验'?'查看报告':'查看回复','chat','step-link')}</div>`).join('')}
   </section>`
 }
 

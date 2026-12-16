@@ -22,8 +22,32 @@
 .revision small {display:block}
 .revision strong {display:block;margin-top:5px}
 #task-source {width:100%;min-width:0}
-#launch #pr-option[hidden] {display:none}
-#launch #pr-option input {flex:none}
+#launch .inline input {flex:none}
+#launch .pr-target {display:flex;align-items:end;gap:16px;margin-top:14px;flex-wrap:wrap}
+#launch .pr-target label {flex:1;min-width:142px;margin:0}
+#launch .pr-target small {flex:2;min-width:190px;line-height:1.65}
+#launch #trust-scope {text-wrap:pretty}
+#launch:not(:has(.revision)) footer {position:sticky;bottom:-26px;padding-block:8px;background:white;border-top:1px solid var(--line);margin-top:6px}
+#launch [name=targetPr]:read-only {background:#f6f7fb;color:var(--brand)}
+#launch #development-options label.inline {margin-top:12px}
+#launch #development-options .inline+small {margin-left:26px;line-height:1.6}
+#launch #development-options {margin-top:14px;padding:1px 0 12px;border-block:1px solid var(--line)}
+#limits select {width:100%}
+#limits small {line-height:1.7}
+.avatar.verification {color:#2456b6;background:#e6edff}
+.local-check {cursor:default}
+.check-summary {background:#f6f7fb;border-radius:10px;padding:13px 16px;line-height:1.65;margin-block:12px}
+.check-summary code {font:12px Consolas,monospace}
+.check-summary .row,.finding .row {flex-wrap:wrap;justify-content:flex-start;gap:5px 14px}
+.check-summary p,.finding p {font-size:13px;line-height:1.65;white-space:pre-wrap;margin-top:6px;max-height:145px;overflow:auto}
+.findings summary {color:var(--brand);font-weight:600;line-height:1.75}
+.findings .finding {border-top:1px solid var(--line);padding:10px 0;line-height:1.65;overflow-wrap:anywhere}
+.finding b {display:block;margin-top:4px}
+@media(min-width:761px) {
+  .graph {grid-template-columns:repeat(5,minmax(0,1fr));--gap:clamp(15px,2.2vw,48px)}
+  .graph .node {padding-inline:clamp(6px,.86vw,15px)}
+  .graph .node .row {gap:6px}
+}
 #launch:has(.revision) .launch-status {display:none}
 #launch:has(.revision) .revision {margin:10px 0;padding:9px 13px}
 #launch:has(.revision) summary {padding:0}

@@ -11,6 +11,7 @@ namespace AgentDeck
     public sealed class WorkProduct
     {
         public string key, label, hash;
+        public string deltaHash; // Only new worker archives have an incremental patch for "all".
         public string[] files;
         public int count;
     }
@@ -37,7 +38,50 @@ namespace AgentDeck
                 return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
         }
 
-        static void Snapshot(Run run, string folder, string tree, string key, string label)
+        // Check and apply each patch to the evolving index. A single --check on
+        // multiple files checks every patch against the initial index instead.
+        public static void Apply(string path, string[] patches, CancellationToken token)
+        {
+            if (patches.Length == 0) return;
+            var index = Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".carry.index");
+            var vars = new Dictionary<string,string> { { "GIT_INDEX_FILE", index } };
+            try
+            {
+                var start = Processes.Git(path, token, "write-tree");
+                Processes.GitWith(vars, path, token, "read-tree", start);
+                foreach (var patch in patches)
+                {
+                    // An interrupted worker may have reverted the entire inherited
+                    // diff. Its full snapshot is empty but its delta is a deletion.
+                    Json.Require(Digest(patch) == Path.GetFileNameWithoutExtension(patch), "恢复补丁校验失败");
+                    if (new FileInfo(patch).Length > 0)
+                        Processes.GitWith(vars, path, token, "apply", "--cached", "--", patch);
+                }
+                var end = Processes.GitWith(vars, path, token, "write-tree");
+                Json.Require(Processes.Git(path, token, "write-tree") == start, "应用补丁期间整合区已改变");
+                if (end != start) Processes.Git(path, token, "read-tree", "-m", "-u", start, end);
+                Json.Require(Processes.Git(path, token, "write-tree") == end, "工作树与补丁不一致");
+            }
+            finally
+            {
+                if (File.Exists(index)) File.Delete(index);
+                if (File.Exists(index + ".lock")) File.Delete(index + ".lock");
+            }
+        }
+
+        static string ArchiveDiff(Dictionary<string,string> vars, string tree, string folder,
+            string temporary, string baseline)
+        {
+            Processes.GitWith(vars, tree, CancellationToken.None, "diff", "--cached", "--binary",
+                "--no-textconv", "--no-ext-diff", "--output=" + temporary, baseline, "--");
+            var hash = Digest(temporary);
+            var final = Path.Combine(folder, hash + ".patch");
+            if (!File.Exists(final)) File.Move(temporary, final);
+            Json.Require(Digest(final) == hash, "补丁校验失败");
+            return hash;
+        }
+
+        static void Snapshot(Run run, string folder, string tree, string key, string label, string baseTree = "")
         {
             Json.Require(File.Exists(Path.Combine(tree, ".git")), "原工作树不存在");
             Json.Require((File.GetAttributes(tree) & FileAttributes.ReparsePoint) == 0, "不读取链接工作树");
@@ -50,25 +94,25 @@ namespace AgentDeck
             var vars = new Dictionary<string,string>();
             try
             {
-                // Include unstaged and new files from interrupted workers without altering their index.
-                // Only collect the explicitly staged changes of the integration tree.
+                bool incremental = key != "result" && !String.IsNullOrEmpty(baseTree);
+                if (incremental) Json.Require(Regex.IsMatch(baseTree, @"\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z"), "工作树起始版本无效");
+                // Track inherited files even if the developer also modified .gitignore.
+                // Leave each worker's real index and all unstaged changes untouched.
                 if (key != "result")
                 {
                     vars["GIT_INDEX_FILE"] = index;
-                    Processes.GitWith(vars, tree, token, "read-tree", "HEAD");
+                    Processes.GitWith(vars, tree, token, "read-tree", incremental ? baseTree : "HEAD");
                     Processes.GitWith(vars, tree, token, "add", "-A", "--", ".");
                 }
+                if (incremental && Processes.GitWith(vars, tree, token, "write-tree") == baseTree) return;
                 string[] files = Processes.GitWith(vars, tree, token, "diff", "--cached", "--name-only", "-z", "HEAD", "--")
                     .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-                if (files.Length == 0) return;
-                Processes.GitWith(vars, tree, token, "diff", "--cached", "--binary", "--no-textconv", "--no-ext-diff",
-                    "--output=" + temporary, "HEAD", "--");
-                var hash = Digest(temporary);
-                var final = Path.Combine(folder, hash + ".patch");
-                if (!File.Exists(final)) File.Move(temporary, final);
-                Json.Require(Digest(final) == hash, "补丁校验失败");
+                if (files.Length == 0 && !incremental) return;
+                var hash = ArchiveDiff(vars, tree, folder, temporary, "HEAD");
                 if (run.products.Any(p => p.hash == hash)) return;
-                run.products.Add(new WorkProduct { key = key, label = label, hash = hash, count = files.Length, files = files.Take(80).ToArray() });
+                string deltaHash = incremental ? ArchiveDiff(vars, tree, folder, temporary, baseTree) : null;
+                run.products.Add(new WorkProduct { key = key, label = label, hash = hash, deltaHash = deltaHash,
+                    count = files.Length, files = files.Take(80).ToArray() });
             }
             finally
             {
@@ -88,11 +132,11 @@ namespace AgentDeck
                 Json.Require(String.Equals(Path.Combine(root, "result"), run.path, StringComparison.OrdinalIgnoreCase)
                     && run.branch == "codex/deck-" + run.id, "未识别原工作区，保留报告供参考");
                 Directory.CreateDirectory(folder);
-                Action<string,string,string> save = (tree, key, label) => {
-                    try { Snapshot(run, folder, tree, key, label); }
+                Action<string,string,string,string> save = (tree, key, label, baseline) => {
+                    try { Snapshot(run, folder, tree, key, label, baseline); }
                     catch (Exception ex) { run.recoveryNotice += label + " · " + Json.Clip(ex.Message, 200) + "\n"; }
                 };
-                save(run.path, "result", "已集成改动");
+                save(run.path, "result", "已集成改动", "");
                 if (run.stage == "develop" || run.stage == "integrate")
                 {
                     int n = 0;
@@ -100,24 +144,25 @@ namespace AgentDeck
                     {
                         var key = "dev-" + (++n);
                         if (step.integrated || !String.Equals(step.path, Path.Combine(root, key), StringComparison.OrdinalIgnoreCase)) continue;
-                        save(step.path, key, step.name + " · 独立工作树");
+                        save(step.path, key, step.name + " · 独立工作树", step.baseTree);
                     }
                 }
             }
             catch (Exception ex) { run.recoveryNotice = "未能保存补丁 · " + Json.Clip(ex.Message, 240); }
         }
 
-        static string VerifiedPath(string home, Run run, WorkProduct product)
+        static string VerifiedPath(string home, Run run, string hash)
         {
-            Json.Require(product != null && Regex.IsMatch(product.hash ?? "", @"\A[A-F0-9]{64}\z"), "补丁标识无效");
-            var file = Path.Combine(Folder(home, run.id), product.hash + ".patch");
-            Json.Require(File.Exists(file) && Digest(file) == product.hash, "历史补丁缺失或已改变，可选择只带入需求和反馈");
+            Json.Require(Regex.IsMatch(hash ?? "", @"\A[A-F0-9]{64}\z"), "补丁标识无效");
+            var file = Path.Combine(Folder(home, run.id), hash + ".patch");
+            Json.Require(File.Exists(file) && Digest(file) == hash, "历史补丁缺失或已改变，可选择只带入需求和反馈");
             return file;
         }
 
         public static object Preview(string home, Run run, string key)
         {
-            var file = VerifiedPath(home, run, run.products.SingleOrDefault(p => p.key == key));
+            var product = run.products.SingleOrDefault(p => p.key == key);
+            var file = VerifiedPath(home, run, product == null ? null : product.hash);
             const int limit = 64000;
             var buffer = new char[limit + 1];
             using (var reader = File.OpenText(file))
@@ -129,9 +174,11 @@ namespace AgentDeck
 
         public static string Review(Run run)
         {
-            var review = String.Join("\n\n", run.steps.Where(s => (s.phase == "review" || s.phase == "finish") &&
-                !String.IsNullOrWhiteSpace(s.result)).Select(s => s.name + " · " + s.status + "\n" + s.result));
-            return review.Length != 0 ? review : run.reviewContext ?? "";
+            var recent = run.steps.Where(s => (s.phase == "review" || s.phase == "finish") &&
+                !String.IsNullOrWhiteSpace(s.result)).GroupBy(s => s.round)
+                .OrderByDescending(g => g.Key).FirstOrDefault();
+            if (recent == null) return run.reviewContext ?? "";
+            return String.Join("\n\n", recent.Select(s => s.name + " · " + s.status + "\n" + s.result));
         }
 
         public static void ArchiveBeforePublish(string home, Run run)
@@ -155,13 +202,30 @@ namespace AgentDeck
             if (selection != "none")
             {
                 Json.Require(next.reader == "", "沿用代码时请选择团队开发");
-                foreach (var p in previous.products.Where(p => selection == "all" || p.key == selection))
+                // Single selection always restores the complete workspace. In a group
+                // the result carries the shared baseline exactly once; interrupted
+                // workers contribute only their own changes. Older records without
+                // a delta still use strict full patches, so overlaps fail closed.
+                foreach (var p in previous.products.Where(p => selection == "all" || p.key == selection)
+                    .OrderByDescending(p => p.key == "result"))
                 {
-                    var file = VerifiedPath(home, previous, p);
+                    var file = VerifiedPath(home, previous, p.hash);
+                    if (selection == "all" && p.key != "result" && p.deltaHash != null)
+                        file = VerifiedPath(home, previous, p.deltaHash);
                     if (!patches.Contains(file)) patches.Add(file);
                 }
             }
             next.carry = patches.ToArray();
+            next.round = Math.Max(Math.Max(1, previous.lineageDepth), previous.round) + 1;
+            next.findings = new List<Finding>(previous.findings ?? new List<Finding>());
+            if (previous.targetPr > 0)
+            {
+                Json.Require(next.targetPr == 0 || next.targetPr == previous.targetPr, "续修不能改指其他 PR");
+                next.targetPr = previous.targetPr;
+                next.targetHead = previous.targetHead;
+                next.targetBranch = previous.targetBranch;
+                next.targetRepo = previous.targetRepo;
+            }
             next.parentId = previous.id;
             next.rootId = String.IsNullOrEmpty(previous.rootId) ? previous.id : previous.rootId;
             next.originalTask = String.IsNullOrEmpty(previous.originalTask) ? previous.task : previous.originalTask;

@@ -62,7 +62,7 @@ namespace AgentDeck
         {
             var path = Path.Combine(home, "work", run.id, name);
             var item = new Item { home = home, project = project, id = run.id, name = name, path = path };
-            Json.Require(name == "result" || (Regex.IsMatch(name, @"\Adev-[1-9]\d?\z") &&
+            Json.Require(name == "result" || (Regex.IsMatch(name, @"\Adev-[1-9]\d{0,2}\z") &&
                 run.steps.Any(s => s.phase == "develop" && Same(s.path, path))), "任务没有登记此工作树");
             GeneratedFiles.Plain(path);
             GeneratedFiles.Plain(project);
@@ -122,7 +122,7 @@ namespace AgentDeck
                     foreach (var path in Directory.EnumerateDirectories(root))
                     {
                         var name = Path.GetFileName(path);
-                        if (name != "result" && !Regex.IsMatch(name, @"\Adev-[1-9]\d?\z")) continue;
+                        if (name != "result" && !Regex.IsMatch(name, @"\Adev-[1-9]\d{0,2}\z")) continue;
                         try { found.Add(Inspect(home, project, run, name, true)); }
                         catch (Exception ex) { found.Add(new Item { id = run.id, path = path, name = name,
                             note = "已保护 · " + Json.Clip(ex.Message, 120) }); }

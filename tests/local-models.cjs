@@ -43,7 +43,7 @@ const service=http.createServer(async(req,res)=>{
       if(finish) {
         assert.equal(body.model,ids[0])
         const plan=!!finish.function.parameters.properties.assignments
-        call('submit_result',plan?{assignments:[{id:'web',task:'只读检查'}]}:{pass:true,summary:'fixture'})
+        call('submit_result',plan?{assignments:[{id:'web',task:'只读检查'}]}:{pass:true,findings:[],summary:'fixture'})
       } else {
         assert.equal(body.model,ids[1])
         const result=body.messages.find(m=>m.role==='tool')
@@ -142,7 +142,7 @@ async function run() {
     }
     assert.deepEqual(errors,[])
     assert.equal(s.current.status,'done',s.current.outcome)
-    assert.equal(s.current.steps.length,5)
+    assert.equal(s.current.steps.length,6)
     assert.equal(s.current.Tokens,750)
     assert.equal(toolCalls,1)
     assert.equal(s.current.steps.find(step=>step.id==='web').partial,true)

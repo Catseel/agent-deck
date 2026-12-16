@@ -7,8 +7,8 @@ const key = location.hash.slice(1) || sessionStorage.deck
 sessionStorage.deck = key
 history.replaceState(null, '', '/')
 let state, selected = null, view = 'dashboard', timer, flashTimer, offline = false
-const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化'}
-const stages = {waiting:'等待其他窗口',prepare:'准备仓库',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', review:'代码审核', finish:'总管复核',publish:'提交 PR'}
+const roles = {manager:'总管', developer:'开发', reviewer:'审核', environment:'环境',initializer:'初始化',verification:'整合验收'}
+const stages = {waiting:'等待其他窗口',prepare:'准备仓库',target:'导入 PR',route:'主控判断',consult:'只读分工',synthesis:'汇总答复',inspect:'只读分析', environment:'环境检查', plan:'任务分配', develop:'并行开发', integrate:'集成改动', verify:'整合验收', review:'代码审核', finish:'总管复核',publish:'提交 PR'}
 const statuses = {running:'执行中', done:'已完成', failed:'失败', blocked:'未通过', stopped:'已停止', queued:'等待中', idle:'待命', off:'已停用'}
 const pages = {dashboard:'总览', team:'Agent 管理', models:'模型中心', history:'任务管理', settings:'配置与迁移', usage:'Token 用量'}
 const paths = {
@@ -43,7 +43,11 @@ function icon(name, size = 18) {
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[name]}"/></svg>`
 }
 const badge = s => `<span class="badge ${s}"><i></i>${statuses[s]}</span>`
-const avatar = a => `<span class="avatar ${a.role} ${a.id === 'qa' ? 'test' : a.id === 'api' ? 'service' : ''}">${icon(['api','qa','web'].includes(a.id) ? a.id : a.role, 20)}</span>`
+const testDesigner = a => a.role==='developer' && (a.id==='qa' || a.testDesigner===true)
+const avatar = a => {
+  const symbol = testDesigner(a) ? 'qa' : a.role==='verification' ? 'check' : ['api','web'].includes(a.id) ? a.id : a.role
+  return `<span class="avatar ${a.role} ${symbol==='qa' ? 'test' : symbol==='api' ? 'service' : ''}">${icon(symbol,20)}</span>`
+}
 const button = (action, text, symbol, cls = '', disabled = false) => `<button type="button" class="${cls}" data-do="${action}" ${disabled?'disabled':''}>${symbol?icon(symbol,16):''}${text}</button>`
 function info(message) {
   if (dialog.open) {
@@ -104,22 +108,31 @@ function memberCard(a) {
     <div class="row">${avatar(a)}<div class="grow"><strong class="truncate">${esc(a.name)}</strong><small class="truncate">${esc((state.busy && step?.model) || serviceLabel(a))}</small></div></div>
     <div class="row meta">${badge(status(a))}<span>${usage(steps).text} tokens</span></div></button>`
 }
+function verificationCard() {
+  const run=state.current?.repo===state.project?state.current:null
+  const step=run?.steps.filter(s=>s.phase==='verify' && (!run.round || s.round===run.round)).at(-1)
+  const check=run && verificationState(run)
+  const mode=state.team.checkMode==='critical'?'必须通过 critical':'自动识别 critical'
+  return `<div class="node local-check ${step?.status==='running'?'running':''}">
+    <div class="row">${avatar({role:'verification'})}<div class="grow"><strong class="truncate">本机测试</strong><small class="truncate">${mode}</small></div></div>
+    <div class="row meta">${check?checkBadge(check):badge(step?.status||'idle')}<span>0 tokens</span></div></div>`
+}
 function graph() {
   const enabled = state.team.agents.filter(a=>a.enabled)
   return `<section class="panel"><div class="panelhead"><h2>${icon('flow')}协作流程</h2>${button('nav:team','管理成员','settings','quiet')}</div>
-    <div class="graph">${['environment','manager','developer','reviewer'].map((role,i)=>{
+    <div class="graph">${['environment','manager','developer','verification','reviewer'].map((role,i)=>{
       const members = enabled.filter(a=>a.role===role)
-      return `<div class="column"><div class="colname"><span>0${i+1}</span>${['环境检查','任务分配',state.performance.low?'顺序开发':'并行开发','独立审核'][i]}</div>
-        <div class="nodes">${members.map(a=>`<div class="link">${memberCard(a)}</div>`).join('')}</div></div>`
+      return `<div class="column"><div class="colname"><span>0${i+1}</span>${['环境检查','任务分配',state.performance.low?'顺序开发':'并行开发','整合验收','独立审核'][i]}</div>
+        <div class="nodes">${role==='verification'?`<div class="link">${verificationCard()}</div>`:members.map(a=>`<div class="link">${memberCard(a)}</div>`).join('')}</div></div>`
     }).join('')}</div>
-    <div class="note">${icon('git',16)}开发成员各用独立工作树，集成后由审核员检查，总管复核。</div></section>`
+    <div class="note">${icon('git',16)}开发和测试设计可独立进行。集成后先验收，再由审核员和总管复核同一版代码。</div></section>`
 }
 function metrics(run) {
   const steps = run?.steps || []
   const members = [...state.team.agents,state.team.initializer].filter(a=>a.enabled).length
   const items = [
     ['team','可用成员',members,'人'],
-    ['pulse','正在执行',state.setup.status==='running'?1:steps.filter(s=>s.status==='running').length,'个 Agent'],
+    ['pulse','正在执行',state.setup.status==='running'?1:steps.filter(s=>s.status==='running' && s.role!=='verification').length,'个 Agent'],
     ['token','累计用量',count(state.usage.all.total.tokens),'Tokens'],
     ['time','运行时长',run ? duration(run) : '00:00:00','']
   ]
@@ -144,7 +157,7 @@ function activity(run) {
 
 function teamPage() {
   return `<div class="cards">${[...state.team.agents,state.team.initializer].map(a=>`<section class="panel person">
-    <div class="row">${avatar(a)}<div class="grow"><h2 class="truncate">${esc(a.name)}</h2><small>${roles[a.role]}</small></div>${badge(status(a))}</div>
+    <div class="row">${avatar(a)}<div class="grow"><h2 class="truncate">${esc(a.name)}</h2><small>${testDesigner(a)?'开发 · 测试设计':roles[a.role]}</small></div>${badge(status(a))}</div>
     <p>${esc(a.rules)}</p><div class="tags"><span class="truncate">${source(a.provider).name} · ${esc(serviceLabel(a))}</span><span>${a.budget?count(a.budget)+' tokens':'不限用量'}</span></div>
     <footer>${button('agent:'+a.id,'编辑规则','edit','quiet')}${a.role==='developer'?button('clone:'+a.id,'复制','copy','quiet',state.busy):''}</footer></section>`).join('')}</div>`
 }
@@ -221,9 +234,16 @@ function settings() {
     <p>${esc(env.git||'正在检查 Git')}　·　${env.ready?'Codex 已连接　·　'+env.models.length+' 个可选模型　·　只读与工作区可写沙箱可用':env.checking?'正在检查 Codex':esc(env.error)}</p>
     <small>安装 Git for Windows 和 Codex CLI，运行 codex login 完成登录。仅对可信仓库启动任务。</small>
     <small>数据目录　${esc(state.home)}</small></section>
-    <section class="panel box"><h2>${icon('settings')}流量与执行限制</h2>
+    <section class="panel box"><h2>${icon('settings')}协作流程与用量限制</h2>
     <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel',state.performance.low?'标准模式并行数':'开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
-    <small>每个成员的 Token 预算在「Agent 管理」里单独设置。间隔限制针对本机发起的轮次，不限制模型内部请求。</small>
+    <div class="fields">
+      <label>整合验收<select name="checkMode"><option value="auto">自动识别</option><option value="critical" ${team.checkMode==='critical'?'selected':''}>必须通过 critical</option></select></label>
+      <label>最多开发轮数（含首轮）<input name="maxRounds" required type="number" min="1" max="5" value="${team.maxRounds??1}"></label>
+      <label>单次任务 Token 总预算<input name="totalBudget" required type="number" min="0" max="100000000" value="${team.totalBudget??0}"></label>
+    </div>
+    <small>仅对可信项目启用开发。已初始化的 Travis 项目获授权后，将在本机运行整合后的 critical 测试。自动模式未识别测试时，由审核员只读验收并标明缺少自动测试。强制模式下缺少测试会阻止发布。</small>
+    <small>默认只开发 1 轮。设置 2 至 5 轮后，审核未通过且责任人明确时可自动返工，可能增加用量。达到轮数后仍可手动继续。</small>
+    <small>总预算为 0 表示不限，成员预算可在「Agent 管理」设置。用量按上报统计，并行调用可能超额。启动间隔不限制模型内部请求。</small>
     <button class="primary">保存限制</button></fieldset></form></section>
     <section class="panel box"><h2>${icon('copy')}换机迁移</h2><p>将 EXE 和导出的团队配置复制到新电脑，登录后在此导入。</p>
     <small>导出包含成员、服务商选择、指定模型、规则和限制。API 密钥、服务地址、服务商默认模型、项目目录和记录留在本机。请勿将密钥写入规则。</small>
@@ -267,7 +287,10 @@ function edit(agent, clone=false) {
   const a = agent ? {...agent} : {name:'', role:'developer', rules:'', enabled:true, budget:0, model:''}
   if (!agent || clone) {
     a.id = 'dev-' + crypto.randomUUID().slice(0,8)
-    if (clone) a.name = a.name.slice(0,35) + ' 副本'
+    if (clone) {
+      a.name = a.name.slice(0,35) + ' 副本'
+      a.testDesigner = testDesigner(agent)
+    }
   }
   const dev = a.role==='developer'
   const remove = dev && agent && !clone ? button('remove:'+a.id,'删除成员',null,'remove',state.busy) : ''
@@ -278,7 +301,9 @@ function edit(agent, clone=false) {
     <label>每次任务 Token 预算<input type="number" required name="budget" min="0" max="100000000" value="${a.budget}"></label>
     <small>0 表示不限。用量按回报累计，达到预算时停止任务，最后一批可能超额。</small>
     <label>独立规则<textarea required name="rules" maxlength="6000" rows="5" placeholder="描述职责、文件范围和验收要求…">${esc(a.rules)}</textarea></label>
-    ${dev?`<label class="inline"><input type="checkbox" name="enabled" ${a.enabled?'checked':''}>启用此成员</label>`:''}
+    ${dev?`<label class="inline"><input type="checkbox" name="testDesigner" ${testDesigner(a)?'checked':''} ${a.id==='qa'?'disabled':''}>负责测试设计</label>
+    <small>${a.id==='qa'?'内置测试成员固定负责此项。':''}开发时编写回归用例，集成后统一验收。</small>
+    <label class="inline"><input type="checkbox" name="enabled" ${a.enabled?'checked':''}>启用此成员</label>`:''}
     </fieldset>${state.busy?'<small>任务执行期间只读</small>':''}`, remove+(state.busy?'':submit('保存成员')), 'member')
   $('member').elements.provider.onchange=e=>{
     const p=source(e.target.value)
@@ -293,6 +318,7 @@ function edit(agent, clone=false) {
     const data = new FormData(e.target)
     const updated = {...a,name:data.get('name').trim(),rules:data.get('rules').trim(),provider:data.get('provider'),model:data.get('model').trim(),
       budget:Number(data.get('budget')),enabled:!dev||data.has('enabled')}
+    if(dev) updated.testDesigner = a.id==='qa' || data.has('testDesigner')
     if(a.role==='initializer') return save({...state.team,initializer:updated})
     const agents = [...state.team.agents]
     if (!agent || clone) agents.push(updated)
@@ -354,10 +380,9 @@ document.addEventListener('click', async e=>{
     case 'setup': confirmSetup(); break
     case 'repair': confirmSetup(true); break
     case 'switch': {
-      const draft=$('launch').elements.task.value
-      const reader=$('launch').elements.reader.value
+      const {task,reader,repo,id,autoPublish,targetPr}=$('launch').elements
       dialog.close()
-      projectEditor(true,draft,reader)
+      projectEditor(true,task.value,reader.value,{repo:repo.value,id:id.value,publish:autoPublish.checked,targetPr:targetPr.value})
       break
     }
     case 'agent': edit(a); break
@@ -377,7 +402,7 @@ document.addEventListener('click', async e=>{
     case 'patch': await openPatch(id); break
     case 'refine': {
       const r=await api('continuation',{id})
-      newTask(r.task,r.products?.length?'':r.reader||'','',r)
+      newTask(r.task,r.products?.length?'':r.reader||'','',r,'','',r.autoPublish!==false)
       break
     }
     case 'lead': newTask('','@lead'); break
@@ -442,15 +467,28 @@ document.addEventListener('submit',async e=>{
     const trees=$('disk-trees')?.checked
     if(keys.length && confirm('清理所选 '+keys.length+' 个工作树的可重建文件'+(trees?'，同时移除其中的干净工作树':'')+'？此操作无法撤销。')) await storageScan({keys,trees})
   } else if(e.target.id==='limits') {
-    await save({...state.team, ...Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v)]))})
+    const {checkMode,...limits}=data
+    await save({...state.team,checkMode,...Object.fromEntries(Object.entries(limits).map(([k,v])=>[k,Number(v)]))})
   } else if(e.target===$('launch')) {
     const draft=e.submitter?.value==='draft'
+    data.reader=data.reader||''
+    data.targetPr=Number(data.targetPr||0)
+    const conflict=inheritedConflictScope(e.target)
+    if(!draft && conflict && data.preferInherited==='on' && e.target.elements.preferInherited.dataset.selection===conflict)
+      data.preferInherited=true
+    else delete data.preferInherited
+    if(!draft) data.trustChecks=data.trustChecks==='on'
+    else delete data.trustChecks
     data.autoPublish=data.autoPublish==='on'
     data.allowDevelopment=data.reader==='@lead' && data.allowDevelopment==='on' && !draft
     if(!draft && $('launch-button').disabled) return
     if (e.target.dataset.submitting) return
     e.target.dataset.submitting='true'
-    try { await api(draft?'draft':'start',data) }
+    const scope=trustScope(e.target)
+    try {
+      await api(draft?'draft':'start',data)
+      if(!draft) rememberChecks(scope,data.trustChecks)
+    }
     finally { delete e.target.dataset.submitting }
     savedDraft=''
     selected=null

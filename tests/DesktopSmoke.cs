@@ -57,9 +57,9 @@ class DesktopSmoke
         await Expect("state.env.ready && state.env.sandbox && state.project==='' && state.usage.all.total.tokens===0");
         await Expect("[...document.querySelectorAll('nav button')].map(el=>el.textContent.trim()).join('|')==='总览|Agent 管理|模型中心|任务管理|配置与迁移|Token 用量'");
         await Expect("document.querySelectorAll('.people button').length===7 && document.querySelector('.connection').innerText.includes('Codex 已连接')");
-        await Expect("document.querySelectorAll('.node').length===6 && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('桌面版')");
+        await Expect("document.querySelectorAll('.node').length===7 && document.querySelector('.graph').innerText.includes('整合验收') && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('桌面版')");
         await Expect("location.origin==='https://agentdeck.invalid' && !dialog.open");
-        Console.WriteLine("PASS EXE assets, virtual origin, six roles, Codex handshake");
+        Console.WriteLine("PASS EXE assets, virtual origin, six roles, local integration check, Codex handshake");
         Console.WriteLine("Brand height, content and container widths: " + await Eval("((el)=>[el.offsetHeight,el.scrollWidth,el.clientWidth])(document.querySelector('.brand'))"));
         await Expect("document.querySelector('.brand').offsetHeight<=36 && document.querySelector('.brand').scrollWidth<=document.querySelector('.brand').clientWidth");
         await Capture("desktop");
@@ -178,9 +178,9 @@ class DesktopSmoke
         await Click("cancel");
         await Click("nav:history");
         await Eval("document.querySelector('.record').click()");
-        await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===6");
+        await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===7 && state.current.checkedTree===state.current.reviewedTree");
         await Capture("desktop-run-sample");
-        Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, six phases, 300 tokens, result report");
+        Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, seven phases, 300 tokens, result report");
         await Click("reply:2");
         await Expect("dialog.open && document.querySelectorAll('#reply-form .progress p').length===1 && document.querySelector('.answer p').textContent.includes('offline fixture dev-')");
         await Expect("dialog.innerText.includes('离线验收') && dialog.innerText.includes('本次分工') && !dialog.textContent.includes('wrong turn')");

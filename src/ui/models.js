@@ -236,7 +236,7 @@ function projectPanel() {
     <small>保存后自动检查项目环境。只在本机读取目录和依赖清单，不会自动调用模型、联网或安装软件。</small>
     </section>`
 }
-function projectEditor(returnToLaunch=false, draft='', reader='') {
+function projectEditor(returnToLaunch=false, draft='', reader='', saved={}) {
   modal('导入本地项目', `<label>项目文件夹或 Git 仓库根目录<div class="row repo-input">
     <input name="repo" required value="${esc(state.project)}" placeholder="D:\\Projects\\my-project">
     ${button('browse','选择文件夹','folder')}</div></label>
@@ -252,7 +252,10 @@ function projectEditor(returnToLaunch=false, draft='', reader='') {
     selected=null
     window.scrollTo(0,0)
     await sync(true)
-    if(returnToLaunch) newTask(draft,reader)
+    if(returnToLaunch) {
+      const same=saved.repo===state.project
+      newTask(draft,reader,same?saved.id:'',null,'','',saved.publish,same?saved.targetPr:0)
+    }
   }
 }
 
@@ -261,6 +264,47 @@ function canRun(agents) {
   return state.env.sandbox && (state.env.ready || agents.every(a=>a.provider!=='codex'))
 }
 
+function trustScope(form) {
+  const pr=form.elements.targetPr
+  if(pr.disabled || !pr.validity.valid || (pr.value && !/^[1-9]\d*$/.test(pr.value))) return ''
+  return 'agentdeck:trust:'+JSON.stringify([form.elements.repo.value,Number(pr.value||0)])
+}
+function rememberChecks(scope,enabled) {
+  if(!scope) return
+  try {
+    if(enabled) localStorage.setItem(scope,'yes')
+    else localStorage.removeItem(scope)
+  } catch { /* The current launch can still use its explicit checkbox. */ }
+}
+function inheritedConflictScope(form) {
+  const {targetPr:pr,preferInherited:choice,inherited:patch}=form.elements
+  if(!choice || !patch?.value || patch.value==='none' || !pr.value || !trustScope(form)) return ''
+  return pr.value+':'+patch.value
+}
+function setLaunchTarget(form,enabled) {
+  const {targetPr:pr,trustChecks:trust}=form.elements
+  $('development-options').hidden=!enabled
+  pr.disabled=!enabled
+  const choice=form.elements.preferInherited
+  if(choice) {
+    const selection=inheritedConflictScope(form)
+    $('inherited-conflict').hidden=choice.disabled=!selection
+    if(choice.dataset.selection!==selection) choice.checked=false
+    choice.dataset.selection=selection
+  }
+  const scope=trustScope(form)
+  trust.disabled=!scope
+  if(scope!==form.dataset.trustScope) {
+    form.dataset.trustScope=scope
+    trust.checked=false
+    try { trust.checked=!!scope && localStorage.getItem(scope)==='yes' } catch {}
+  }
+  $('publish-action').textContent=pr.value?
+    '双重审核通过后自动提交并更新原 PR，保持审阅状态':'双重审核通过后自动提交、推送并创建 PR'
+  const code=pr.value?'目标 PR':'项目'
+  $('trust-scope').textContent=`可执行 Agent 和${code}代码。仅为此${code}记住选择。`+
+    (trust.checked?'':'如需 critical，未授权将停止验收。')
+}
 function refreshLaunch() {
   const form=$('launch'), id=form.elements.reader.value
   const selection=form.elements.inherited
@@ -272,7 +316,7 @@ function refreshLaunch() {
   $('lead-opt').hidden=!lead
   if (!lead) form.elements.allowDevelopment.checked=false
   const canWrite=lead && form.elements.allowDevelopment.checked
-  $('pr-option').hidden=!!id && !canWrite
+  setLaunchTarget(form,!id || canWrite)
   const agents=state.team.agents.filter(a=>a.enabled && (lead ? canWrite || ['manager','developer'].includes(a.role) : !id || a.id===id))
   const providers=sources().filter(p=>p.id!=='codex' && agents.some(a=>a.provider===p.id))
   const missing=providers.filter(p=>!p.configured && (!lead || agents.some(a=>a.role==='manager' && a.provider===p.id)))
@@ -295,11 +339,13 @@ function revisionFields(prior,adjustment,inherited) {
   if(products.length>1) options.unshift(['all','全部改动 · '+products.length+' 份补丁'])
   options.push(['none','只带入需求和反馈'])
   const choice=inherited||products.find(p=>p.key==='result')?.key||options[0][0]
-  const review=prior.steps.filter(s=>['review','finish'].includes(s.phase)&&s.result).map(s=>s.name+' · '+s.result).join('\n\n')||prior.reviewContext
+  const review=prior.steps.filter(s=>['review','finish'].includes(s.phase)&&s.result && (!prior.round || s.round===prior.round)).map(s=>s.name+' · '+s.result).join('\n\n')||prior.reviewContext
   const feedback=[review,prior.stage==='finish'&&review?'':prior.outcome].filter(Boolean).join('\n\n')||'暂无最终报告'
   return `<input type="hidden" name="parentId" value="${esc(prior.id)}">
     <div class="revision"><small>接续 ${shortDate(prior.started)} 的任务 · 原工作区保持不变</small>
       <strong class="truncate">${esc(prior.originalTask||prior.task)}</strong>
+      ${prior.originalTask && prior.originalTask!==prior.task?`<details><summary>查看原始需求</summary><pre>${esc(prior.originalTask)}</pre>${button('restore-original','填入原始需求','copy','quiet')}</details>`:''}
+      ${findingsList(prior,'previous')}
       <details><summary>${review?'查看继承的审核与复核意见':'查看上轮反馈'}</summary><pre>${esc(feedback)}</pre></details></div>
     <label>本轮补充要求<textarea name="adjustment" maxlength="4000" rows="3" required placeholder="例如，保留现有改动，按审核意见修复权限校验并补充回归测试。">${esc(adjustment)}</textarea></label>
     <label>沿用上轮成果<select name="inherited">${options.map(([key,label])=>
@@ -307,10 +353,12 @@ function revisionFields(prior,adjustment,inherited) {
     ${products.length?'<small>选择团队开发可沿用代码。补丁冲突时会停止，你可以回到原任务重新选择。</small>':''}`
 }
 
-function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='', publish=true) {
+function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment='', inherited='', publish=true, targetPr=0) {
   if(!state.project) return projectEditor(true,draft,reader)
   const sources=state.history.filter(r=>r.repo===state.project && r.ended && ['blocked','failed','stopped'].includes(r.status))
   if(prior && !sources.some(r=>r.id===prior.id)) sources.unshift(prior)
+  const locked=prior?.targetPr>0
+  if(locked) reader=''
   const people=state.team.agents.filter(a=>a.enabled)
   const missingReader=reader && reader!=='@lead' && !people.some(a=>a.id===reader)
   modal(prior?'继续修复':draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned||prior?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
@@ -321,13 +369,28 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
       ${sources.map(r=>`<option value="${esc(r.id)}" ${prior?.id===r.id?'selected':''}>${shortDate(r.started)} · ${r.files?r.files+' 个文件 · ':''}${esc(r.subject||r.task)}</option>`).join('')}
     </select></label>`:''}
     ${prior?revisionFields(prior,adjustment,inherited):''}
-    <label>协作方式<select name="reader"><option value="">团队开发 · 分工、集成与双重审核</option>
+    <label>协作方式<select name="reader" ${locked?'disabled':''}><option value="">团队开发 · 分工、整合验收与双重审核</option>
       <option value="@lead" ${reader==='@lead'?'selected':''}>交给主控 · 直接答复或按需分工</option>
       ${missingReader?'<option value="_inactive" disabled selected>原成员已停用或删除，请重新选择</option>':''}
       ${people.map(a=>`<option value="${a.id}" ${reader===a.id?'selected':''}>只读分析 · ${esc(a.name)}</option>`).join('')}</select></label>
     <div id="lead-opt" hidden><label class="inline"><input type="checkbox" name="allowDevelopment">允许主控在独立工作树开发（仅本次）</label></div>
     <label>${prior?'原任务与验收要求（可修改）':'任务与验收要求'}<textarea name="task" required maxlength="16000" rows="${prior?3:5}" placeholder="描述要解决的问题、允许改动的范围和验证方式…">${esc(draft)}</textarea></label>
-    <label class="inline" id="pr-option"><input type="checkbox" name="autoPublish" ${publish?'checked':''}>双重审核通过后自动提交、推送并创建 GitHub PR（不合并）</label>
+    <div id="development-options">
+      <div class="pr-target">
+        <label>目标 PR 编号${locked?' · 已锁定':'（可选）'}
+          <input type="number" name="targetPr" min="1" max="2147483647" step="1" inputmode="numeric"
+            placeholder="例如 367" value="${esc(locked?prior.targetPr:targetPr||'')}" ${locked?'readonly':''} aria-describedby="target-hint"></label>
+        <small id="target-hint">${locked?'本轮沿用同一 PR。':'修复已有 PR 请填编号。'}仅支持本仓库指向 main 的开放 PR。发布时保留草稿状态，不合并。</small>
+      </div>
+      ${prior && !locked?`<div id="inherited-conflict" hidden>
+        <label class="inline"><input type="checkbox" name="preferInherited" disabled aria-describedby="conflict-risk">合并冲突时沿用上轮已保存的文件</label>
+        <small id="conflict-risk" class="invalid">默认冲突即停止。仅在确认上轮已包含原 PR 实现时选择。相同文件的冲突可能覆盖 PR 中其他修改。</small>
+      </div>`:''}
+      <label class="inline"><input type="checkbox" name="trustChecks">信任本项目，允许在本机运行整合测试</label>
+      <small id="trust-scope"></small>
+      <label class="inline" id="pr-option"><input type="checkbox" name="autoPublish" ${publish?'checked':''}><span id="publish-action"></span></label>
+      <small>开发上限 ${state.team.maxRounds??1} 轮${state.team.maxRounds>1?'，含自动返工':''} · ${state.team.checkMode==='critical'?'必须通过 critical':'自动识别 critical'} · ${state.team.totalBudget?count(state.team.totalBudget)+' tokens':'任务总预算不限'}</small>
+    </div>
     <small id="launch-ready" class="invalid"></small><div class="notice" id="routing"></div>`,
     button('cancel','取消')+'<button type="submit" value="draft">保存草稿</button><button id="launch-button" value="run" class="primary" disabled>'+(prior?'启动新一轮':'启动任务')+'</button>', 'launch')
   const result=$('repo-result'), expected=state.project
@@ -341,7 +404,23 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
       newTask(r?.task||note,r&&!r.products?.length?r.reader||'':'',draftId,r,r?note:'','',published)
     } catch(err){e.target.value=prior?.id||'';info(err.message)}
   }
-  $('launch').elements.reader.onchange=refreshLaunch
+  const launch=$('launch')
+  launch.elements.targetPr.oninput=e=>{
+    const pr=e.target
+    pr.setCustomValidity(pr.value && !/^[1-9]\d*$/.test(pr.value)?'请输入有效的 PR 编号':'')
+    refreshLaunch()
+  }
+  if(launch.elements.inherited) launch.elements.inherited.onchange=refreshLaunch
+  launch.elements.trustChecks.onchange=e=>{
+    if(!e.target.checked) rememberChecks(trustScope(launch),false)
+    refreshLaunch()
+  }
+  const restore=launch.querySelector('[data-do=restore-original]')
+  if(restore) restore.onclick=()=>{
+    launch.elements.task.value=prior.originalTask
+    launch.elements.task.focus()
+  }
+  launch.elements.reader.onchange=refreshLaunch
   $('launch').elements.allowDevelopment.onchange=refreshLaunch
   refreshLaunch()
   api('verify').then(({repo})=>{
