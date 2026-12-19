@@ -13,7 +13,7 @@ namespace AgentDeck
     {
         const string Origin = "https://agentdeck.invalid";
         const string Headers = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" +
-            "Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; " +
+            "Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'self'; " +
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'\r\n";
         readonly string session = Guid.NewGuid().ToString("N");
         readonly ConsoleHost host;
@@ -72,6 +72,10 @@ namespace AgentDeck
                     catch (System.ComponentModel.Win32Exception) { MessageBox.Show(this, "无法打开浏览器，请复制评论链接。", Text); }
                 };
                 core.PermissionRequested += (s, a) => a.State = CoreWebView2PermissionState.Deny;
+                core.FrameNavigationStarting += (s, a) => {
+                    if (!a.Uri.StartsWith(Origin + "/plugin-view/", StringComparison.Ordinal) ||
+                        host.PluginFrame(a.Uri.Substring((Origin + "/plugin-view/").Length)) == null) a.Cancel = true;
+                };
                 core.NavigationStarting += (s, a) => {
                     if (a.Uri != Origin + "/" && a.Uri != Origin + "/#" + session) a.Cancel = true;
                 };
@@ -109,6 +113,25 @@ namespace AgentDeck
 
         CoreWebView2WebResourceResponse Asset(string path)
         {
+            const string prefix = "/plugin-view/";
+            if (path.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                var p = host.PluginFrame(path.Substring(prefix.Length));
+                if (p == null) return Response(403, "text/plain", new byte[0]);
+                string nonce = Guid.NewGuid().ToString("N");
+                string policy = "default-src 'none'; sandbox allow-scripts; frame-ancestors 'self'; base-uri 'none'; " +
+                    "object-src 'none'; form-action 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; " +
+                    "script-src 'nonce-" + nonce + "'";
+                string script = "<script nonce=\"" + nonce + "\">";
+                string page = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">" +
+                    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" +
+                    p.css + "</style></head><body>" + script + Encoding.UTF8.GetString(DesktopApp.Resource("plugin-api.js")) +
+                    "</script>" + p.html + script + System.Text.RegularExpressions.Regex.Replace(p.script, "(?i)</script", "<\\/script") +
+                    "</script></body></html>";
+                return environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(page)), 200, "OK",
+                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
+                    "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: " + policy + "\r\n");
+            }
             switch (path)
             {
                 case "/":
@@ -116,6 +139,7 @@ namespace AgentDeck
                     html = html.Replace("</head>", "<link rel=\"stylesheet\" href=\"/desktop.css\"></head>");
                     return Response(200, "text/html", Encoding.UTF8.GetBytes(html));
                 case "/app.js":
+                case "/plugins.js":
                 case "/deck.js":
                 case "/replies.js":
                 case "/models.js":
@@ -131,7 +155,7 @@ namespace AgentDeck
             }
         }
 
-        static string Body(Stream input)
+        static string Body(Stream input, string route)
         {
             if (input == null) return "{}";
             using (var data = new MemoryStream())
@@ -141,7 +165,9 @@ namespace AgentDeck
                 int read;
                 while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                 {
-                    Json.Require(data.Length + read <= 1048576, "请求超过 1 MB");
+                    var limit = route == "/plugin-attach" ? 23000000 : route == "/plugin-save" ? 9000000 :
+                        route == "/plugin-install" || route == "/plugin-preview" ? 2500000 : 1048576;
+                    Json.Require(data.Length + read <= limit, "请求内容过大");
                     data.Write(buffer, 0, read);
                 }
                 return Encoding.UTF8.GetString(data.ToArray());
@@ -174,7 +200,7 @@ namespace AgentDeck
                     e.Response = Response(403, "text/plain", new byte[0]);
                     return;
                 }
-                string data = Body(req.Content);
+                string data = Body(req.Content, route);
                 var json = await Task.Run(() => host.Handle(route, data));
                 if (!closing && route == "/performance") ApplyMemoryTarget();
                 if (!closing) e.Response = Response(200, "application/json", Encoding.UTF8.GetBytes(json));
@@ -199,8 +225,10 @@ namespace AgentDeck
             BeginInvoke((Action)(() => {
                 try
                 {
-                    using (var dialog = new SaveFileDialog { Title = "导出团队配置", FileName = "agent-producer.json",
-                        Filter = "团队配置 (*.json)|*.json", DefaultExt = "json", OverwritePrompt = true })
+                    var name = Path.GetFileName(args.ResultFilePath);
+                    var config = name == "agent-producer.json";
+                    using (var dialog = new SaveFileDialog { Title = config ? "导出团队配置" : "另存插件附件", FileName = name,
+                        Filter = config ? "团队配置 (*.json)|*.json" : "附件 (*.*)|*.*", OverwritePrompt = true })
                     {
                         if (dialog.ShowDialog(this) == DialogResult.OK) args.ResultFilePath = dialog.FileName;
                         else args.Cancel = true;

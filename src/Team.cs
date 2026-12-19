@@ -135,6 +135,10 @@ namespace AgentDeck
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
         public bool allowDevelopment, lowMemory, sharedWorkspace;
+        public string pluginId = "", pluginKey = "";
+        public string[] pluginParents = new string[0];
+        internal string[] pluginInputs = new string[0];
+        internal string pluginBaseTree = "";
         public int round, targetPr, reusedReviewRound;
         public string targetHead = "", targetBranch = "", targetRepo = "", targetTree = "";
         public bool targetDraft;

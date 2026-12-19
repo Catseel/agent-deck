@@ -253,6 +253,36 @@ class DesktopSmoke
         Console.WriteLine("PASS storage location and cleanup preview");
     }
 
+    static async Task PluginPanel(string file, string shot)
+    {
+        var example = File.ReadAllText(file);
+        var pack = serializer.Deserialize<System.Collections.Generic.Dictionary<string,object>>(example);
+        string id = (string)pack["id"];
+        await Click("nav:settings");
+        await Expect("state.pinned && document.querySelector('#plugin-file')");
+        await Eval("window.rpcTest=[];window.rpcCall=pluginCall;pluginCall=async (p,m,d)=>{const v=await window.rpcCall(p,m,d);window.rpcTest.push(m);return v}");
+        await Eval("(()=>{const dt=new DataTransfer(),el=document.querySelector('#plugin-file');" +
+            "dt.items.add(new File([" + serializer.Serialize(example) + "],'example.applugin.json'));el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+        await Expect("dialog.open && document.querySelector('#plugin-preview')");
+        await Eval("document.querySelector('#plugin-preview').requestSubmit()");
+        await Expect("!dialog.open && state.plugins.length && document.querySelector('#plugin-frame') && window.rpcTest.includes('load')");
+        await Expect("document.querySelector('#plugin-frame').contentDocument===null");
+        if(id=="bridge-check") await Expect("window.rpcTest.includes('attach') && window.rpcTest.includes('extract') && window.rpcTest.includes('save')");
+        await Task.Delay(600);
+        await Capture(shot);
+        await Eval("window.testFrame=document.querySelector('#plugin-frame');sync(true)");
+        await Expect("window.testFrame.isConnected");
+        await Click("nav:settings");
+        await Click("plugin-toggle:"+id);
+        await Expect("!state.plugins[0].enabled && !document.querySelector('.plugin-tab')");
+        await Click("plugin-toggle:"+id);
+        await Expect("state.plugins[0].enabled && document.querySelector('.plugin-tab')");
+        await Eval("window.rpcTest=[]");
+        await Click("plugin-open:"+id);
+        await Expect("window.rpcTest.includes('load')");
+        Console.WriteLine("PASS sandboxed plugin import, bridge, poll stability, disable, reopen: "+id);
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -275,7 +305,7 @@ class DesktopSmoke
         Console.WriteLine("PASS first launch, profile isolation, embedded SDK");
         int exit = 1;
         using (var store = (IDisposable)assembly.GetType("AgentDeck.Storage").GetMethod("Open").Invoke(null, new object[] { home }))
-        using (var host = (IDisposable)Activator.CreateInstance(assembly.GetType("AgentDeck.ConsoleHost"), home, ""))
+        using (var host = (IDisposable)Activator.CreateInstance(assembly.GetType("AgentDeck.ConsoleHost"), home, args.Length > 5 ? args[3] : ""))
         using (var window = (Form)Activator.CreateInstance(assembly.GetType("AgentDeck.DesktopWindow"),
             BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] {host, home, loader},null))
         {
@@ -288,7 +318,16 @@ class DesktopSmoke
             window.Shown += async (s, e) => {
                 Console.WriteLine("Checking WebView2 startup");
                 try {
-                    if (args.Length == 5 && args[4] == "fixture")
+                    if (args.Length == 6 && args[4] == "plugin")
+                    {
+                        host.GetType().GetMethod("PinProject", BindingFlags.NonPublic | BindingFlags.Instance)
+                            .Invoke(host, new object[] {args[3]});
+                        await Expect("typeof state==='object' && state.env.ready && state.env.models.join(',')==='fixture'");
+                        await Eval("sync(true)");
+                        await Expect("state.pinned");
+                        await PluginPanel(args[5], "desktop-plugin");
+                    }
+                    else if (args.Length == 5 && args[4] == "fixture")
                     {
                         await Fixture(args[3]);
                         host.GetType().GetMethod("PinProject", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -310,6 +349,7 @@ class DesktopSmoke
                         await Click("skill-toggle");
                         await Expect("!state.skill.enabled && !state.team.sharedWorkspace && state.team.agents[1].id==='web'");
                         Console.WriteLine("PASS project skill import preview, activation, shared routing and rollback");
+                        await PluginPanel(Path.Combine(Path.GetDirectoryName(typeof(DesktopSmoke).Assembly.Location), "..", "..", "..", "examples", "review-notes.applugin.json"), "desktop-plugin");
                     }
                     else await Test(home, args[3]);
                     exit = 0;

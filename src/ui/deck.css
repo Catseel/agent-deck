@@ -2,6 +2,20 @@
 #sidebar {padding-top:22px}
 #sidebar .brand {margin-bottom:23px}
 #sidebar nav button {padding-block:11px}
+#sidebar nav:has(.plugin-tab){max-height:56vh;overflow:auto;flex-shrink:0}
+#sidebar .plugin-tab{overflow-wrap:anywhere;color:#503ec5}
+.plugin-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;border-top:1px solid #eeeef7;padding:16px 0 0;margin-top:16px}
+.plugin-row>div:first-child{flex:1 1 230px;overflow-wrap:anywhere}
+.plugin-row small{display:block;margin-top:6px}
+#plugin-preview p{margin:12px 0;overflow-wrap:anywhere}
+#main.showing-plugin{max-width:none;padding:0}
+.plugin-space{display:flex;flex-direction:column;height:100vh;min-height:460px}
+.plugin-bar{display:flex;gap:8px;justify-content:space-between;align-items:center;min-height:54px;padding:8px 22px;background:#fff;border-bottom:1px solid #e6e9f3}
+.plugin-bar>div:first-child{min-width:0;overflow-wrap:anywhere}
+.plugin-bar .row{flex-shrink:0}
+#plugin-progress{font-size:12px;color:#767f95;margin-left:14px}
+#plugin-frame{width:100%;border:0;flex:1;min-height:0;background:#f6f7fb}
+@media(max-width:760px){.plugin-bar{padding:6px 10px}.plugin-bar .quiet{padding:8px 4px}#plugin-progress{display:none}}
 #sidebar .roster {margin-top:20px;padding-top:11px;flex:1}
 #sidebar .label {margin-bottom:8px}
 #sidebar .people {gap:1px;scrollbar-width:thin}

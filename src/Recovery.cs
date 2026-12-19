@@ -11,7 +11,7 @@ namespace AgentDeck
     public sealed class WorkProduct
     {
         public string key, label, hash;
-        public string deltaHash; // Only new worker archives have an incremental patch for "all".
+        public string deltaHash; // Worker contribution or plugin delta against verified prerequisites.
         public string[] files;
         public int count;
     }
@@ -110,10 +110,18 @@ namespace AgentDeck
                 if (incremental && Processes.GitWith(vars, tree, token, "write-tree") == baseTree) return;
                 string[] files = Processes.GitWith(vars, tree, token, "diff", "--cached", "--name-only", "-z", "HEAD", "--")
                     .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-                if (files.Length == 0 && !incremental) return;
+                // A plugin result gets its own delta against the combined prerequisite tree.
+                // A full revert or a no-op still has a meaningful place in the graph.
+                bool plugin = key == "result" && run.reader == "" && !String.IsNullOrEmpty(run.pluginId)
+                    && !String.IsNullOrEmpty(run.pluginBaseTree);
+                if (plugin && run.status == "done")
+                    Json.Require(Processes.GitWith(vars, tree, token, "write-tree") == run.checkedTree,
+                        "任务验收后版本已变化，不能提供前置成果");
+                if (files.Length == 0 && !incremental && !plugin) return;
                 var hash = ArchiveDiff(vars, tree, folder, temporary, "HEAD");
                 if (run.products.Any(p => p.hash == hash)) return;
-                string deltaHash = incremental ? ArchiveDiff(vars, tree, folder, temporary, baseTree) : null;
+                string deltaHash = plugin ? ArchiveDiff(vars, tree, folder, temporary, run.pluginBaseTree) :
+                    incremental ? ArchiveDiff(vars, tree, folder, temporary, baseTree) : null;
                 run.products.Add(new WorkProduct { key = key, label = label, hash = hash, deltaHash = deltaHash,
                     count = files.Length, files = files.Take(80).ToArray() });
             }
@@ -168,7 +176,7 @@ namespace AgentDeck
             catch (Exception ex) { run.recoveryNotice += "未能保存补丁 · " + Json.Clip(ex.Message, 240); }
         }
 
-        static string VerifiedPath(string home, Run run, string hash)
+        internal static string VerifiedPath(string home, Run run, string hash)
         {
             Json.Require(Regex.IsMatch(hash ?? "", @"\A[A-F0-9]{64}\z"), "补丁标识无效");
             var file = Path.Combine(Folder(home, run.id), hash + ".patch");

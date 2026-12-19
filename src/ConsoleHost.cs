@@ -15,7 +15,7 @@ namespace AgentDeck
         public int targetPr;
     }
 
-    sealed class ConsoleHost : IDisposable
+    sealed partial class ConsoleHost : IDisposable
     {
         readonly object gate = new object();
         readonly string home, config, history;
@@ -162,6 +162,7 @@ namespace AgentDeck
                 Json.Require(!Busy && String.Equals(project, verified, StringComparison.OrdinalIgnoreCase),
                     "快捷方式与本地配置指向不同项目，已取消打开。请重新创建项目入口。");
                 pinned = project;
+                LoadPlugins();
                 if (File.Exists(SkillFile))
                 {
                     try
@@ -359,11 +360,16 @@ namespace AgentDeck
             else Json.Require(next.targetPr == 0, "指定目标 PR 时请选择团队开发或允许总管派发开发");
             var draft = drafts.FirstOrDefault(d => d.id == request.Str("id"));
             if (draft != null && draft.repo == repo) DraftAction(request, true);
+            next.allowDevelopment = reader == "@lead" && Object.Equals(request.Get("allowDevelopment"), true);
+            StartJob(next, team);
+        }
+
+        void StartJob(Run next, Team activeTeam)
+        {
             current = next;
-            current.allowDevelopment = reader == "@lead" && Object.Equals(request.Get("allowDevelopment"), true);
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-            current.sharedWorkspace = team.sharedWorkspace;
-            var scheduler = new Scheduler(team, current, gate, stop, Path.Combine(home, "work"), providers, setup,
+            current.sharedWorkspace = activeTeam.sharedWorkspace;
+            var scheduler = new Scheduler(activeTeam, current, gate, stop, Path.Combine(home, "work"), providers, setup,
                 () => ledger.TaskRun(current), step => {
                     try { replies.Archive(current, step); }
                     catch (Exception ex) { warning = "阶段对话保存失败 · " + ex.Message; }
@@ -372,7 +378,7 @@ namespace AgentDeck
                 scheduler.Execute();
                 // Snapshot outside the host lock so the UI can still poll a large interrupted workspace.
                 var snapshot = next.ForPolling();
-                Recovery.Capture(home, snapshot, home);
+                Recovery.Capture(home, snapshot, home, !String.IsNullOrEmpty(next.pluginId) && next.reader == "");
                 lock (gate)
                 {
                     current.products = snapshot.products;
@@ -476,6 +482,7 @@ namespace AgentDeck
 
         public string Handle(string route, string body)
         {
+            if (route.StartsWith("/plugin-", StringComparison.Ordinal)) return PluginRequest(route, body);
             if (route == "/storage-scan" || route == "/storage-clean")
                 return Json.Encode(Manage(route, Json.Read<Map>(body)));
             if (route == "/storage-browse")
@@ -577,7 +584,8 @@ namespace AgentDeck
                     case "/state":
                         var storage = Storage.Current;
                         var compact = memory.Low && current != null && Object.Equals(Json.Read<Map>(body).Get("compact"), true);
-                        return Json.Encode(new { team, skill = skill == null ? null : new { skill.name, skill.enabled },
+                        return Json.Encode(new { team, plugins = plugins.Values.Select(p => p.Info).ToArray(),
+                            skill = skill == null ? null : new { skill.name, skill.enabled },
                             env, storage = storage == null ? null : new { root = storage.Root, options = storage.Options }, managing, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
                             pinned = pinned != null, scan, scanning, scanError, cacheVerified, lastInstall = setup.LastInstall, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, d.parentId, adjustment = Json.Clip(d.adjustment ?? "", 160), task = Json.Clip(d.task, 160) }),
                             performance = memory.Snapshot(team.parallel), usage = ledger.Summary(project), history = records.Select(r => r.Brief) });
