@@ -97,7 +97,7 @@ function sidebar() {
   const {team, env} = state
   const roster=[...team.agents,team.initializer]
   return `<div class="brand"><span>${icon('logo',25)}</span>Agent Producer</div>
-    <nav>${Object.entries(pages).map(([id,title])=>button('nav:'+id,title,id,view===id?'chosen':'')).join('')}</nav>
+    <nav>${Object.entries(pages).map(([id,title])=>button('nav:'+id,title,id,view===id?'chosen':'')).join('')}${pluginNav()}</nav>
     <div class="roster"><div class="label">我的团队 <small>${roster.length}</small>${button('new','＋',null,'quiet',state.busy)}</div>
     <div class="people">${roster.map(a=>`<button title="编辑或重命名 · ${esc(a.name)}" data-do="agent:${a.id}">${avatar(a)}<span class="truncate">${esc(a.name)}</span><i class="dot ${status(a)}"></i></button>`).join('')}</div></div>
     <button class="connection" title="${esc(state.project||'选择项目文件夹')}" data-do="nav:settings">${icon('monitor',20)}<span class="grow">本地工作区<small class="truncate">${esc(projectName() || '未选择项目')}</small><small><i class="dot ${env.ready?'done':'queued'}"></i>${env.checking?'正在连接 Codex':env.ready?'Codex 已连接':env.sandbox?'Codex 未登录':'Codex 未连接'}</small></span>${icon('arrow',15)}</button>`
@@ -262,7 +262,7 @@ function settings() {
     <p>${esc(env.git||'正在检查 Git')}　·　${env.ready?'Codex 已连接　·　'+env.models.length+' 个可选模型　·　只读与工作区可写沙箱可用':env.checking?'正在检查 Codex':esc(env.error)}</p>
     <small>安装 Git for Windows 和 Codex CLI，运行 codex login 完成登录。仅对可信仓库启动任务。</small>
     <small>数据目录　${esc(state.home)}</small></section>
-    ${skillPanel()}
+    ${skillPanel()}${pluginPanel()}
     <section class="panel box"><h2>${icon('settings')}协作流程与用量限制</h2>
     <form id="limits"><fieldset ${busy?'disabled':''}><div class="fields">${[['parallel',state.performance.low?'标准模式并行数':'开发并行数',1,12],['spacing','最小启动间隔（秒）',0,600],['timeout','单轮超时（分钟）',1,240]].map(([k,label,min,max])=>`<label>${label}<input name="${k}" required type="number" min="${min}" max="${max}" value="${team[k]}"></label>`).join('')}</div>
     <div class="fields">
@@ -284,6 +284,9 @@ function settings() {
 }
 function render() {
   const {env, busy, warning} = state
+  if(activePlugin && !pluginCurrent(activePlugin)) releasePlugin()
+  if(view==='plugin' && !activePlugin) view='settings'
+  $('main').classList.toggle('showing-plugin',view==='plugin')
   const current=state.current?.repo===state.project ? state.current : null
   if ($('launch')) refreshLaunch()
   if ($('reply-form')) updateLiveReply()
@@ -294,6 +297,7 @@ function render() {
     state.managing ? button('wait','正在整理工作树','refresh','',true) : busy ? button('stop',state.setup.status==='running'?(state.setup.automatic?'停止安装':'停止初始化'):'停止任务','stop','danger') : button('task','新建任务','plus','primary')
   const focused=document.activeElement?.dataset?.do
   $('sidebar').innerHTML=sidebar()
+  if(view==='plugin') return renderPlugin(activePlugin)
   $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
     dashboard:(state.project?'查看团队分工、实时进度和用量':'选择本地项目，开始团队协作')+(state.performance.low?' · 节省内存':''),team:'编辑每位成员的模型、规则和预算',
     models:'管理服务连接、API 密钥和默认模型',history:'管理草稿、跟踪执行进度，查看最近 30 次任务的交付结果',usage:state.pinned?'该项目窗口的任务、初始化和模型连接测试':'统计当前窗口用量，也可汇总各项目窗口',settings:'管理本机连接、并发限制和团队配置'
@@ -485,10 +489,19 @@ document.addEventListener('click', async e=>{
     }
     case 'import': $('file').click(); break
     case 'skill-import': $('skill-file').click(); break
+    case 'plugin-import': $('plugin-file').click(); break
+    case 'plugin-open': await openPlugin(id); break
+    case 'plugin-toggle': await api('plugin-toggle',{id}); await sync(true); break
     case 'skill-toggle': await api('skill-toggle'); await sync(true); break
   }
 })
 document.addEventListener('change', async e=>{
+  if(e.target.id==='plugin-file'){
+    const file=e.target.files[0]
+    e.target.value=''
+    if(file) await importPlugin(file)
+    return
+  }
   if(!['file','skill-file'].includes(e.target.id)) return
   const file=e.target.files[0]
   if(!file) return

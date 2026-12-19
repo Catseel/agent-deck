@@ -27,4 +27,20 @@ try {
     $env:PATH = "$fixture;$previousPath"
     & $runner $desktop "$fixture\data" "$root\docs\screenshots\agent-console" $sample fixture
     if ($LASTEXITCODE -ne 0) { throw "Fixture UI test failed ($LASTEXITCODE)" }
+    # A sandboxed file round trip through the same bridge as a business plugin.
+    $probe = @{
+        kind='agent-producer.plugin'; version=1; id='bridge-check'; name='Bridge check'; description='Offline test'
+        capabilities=@('storage','attachments'); html='<main></main>'; css=''
+        script=@'
+(async()=>{
+  const prior=await AP.load()
+  const file=prior.file || await AP.attach(new File(['sample'], 'sample.txt'))
+  if(await AP.extract(file.id)!=='sample')throw Error('Unexpected attachment')
+  await AP.save({file})
+})()
+'@
+    }
+    $probe | ConvertTo-Json -Compress | Set-Content -LiteralPath "$fixture\check.json" -Encoding UTF8
+    & $runner $desktop "$fixture\probe\data" "$fixture\shots" $sample plugin "$fixture\check.json"
+    if ($LASTEXITCODE -ne 0) { throw "Plugin attachment round trip failed ($LASTEXITCODE)" }
 } finally { $env:PATH = $previousPath }

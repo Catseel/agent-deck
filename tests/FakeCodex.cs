@@ -63,6 +63,23 @@ class FakeCodex
                             projects = task.Contains("fake-escape.csproj") ? new[] { "../outside.csproj" } : new string[0],
                             summary = "fixture setup" });
                     }
+                    else if (task.StartsWith("用户需求\nPLUGIN_CARD/") && task.Contains("分派给多名"))
+                    {
+                        result = json.Serialize(new { assignments = new[] { new { id = "web", task = "test card" } } });
+                    }
+                    else if (directory == "result" && task.StartsWith("用户需求\nPLUGIN_CARD/") && task.Contains("仅完成下列分工"))
+                    {
+                        string card = task.Split('\n')[1].Substring("PLUGIN_CARD/".Length);
+                        if (!new[] { "seed", "left", "right", "join", "interrupted", "retry", "collision", "revert" }.Contains(card)) return;
+                        if (card != "seed" && File.ReadAllText("seed.txt") != "base") return;
+                        if (card == "join" && (!File.Exists("left.txt") || !File.Exists("right.txt"))) return;
+                        if (card == "retry" && File.ReadAllText("interrupted.txt") != "saved") return;
+                        if (card == "revert") File.Delete("seed.txt");
+                        else if (card == "collision") File.WriteAllText("left.txt", "collision");
+                        else File.WriteAllText(card + ".txt", card == "seed" ? "base" : "saved");
+                        if (card == "interrupted") return;
+                        result = "fixture " + Environment.CurrentDirectory;
+                    }
                     else if (task.Contains("SHARED_HANDOFF") && task.Contains("分派给多名"))
                     {
                         // Deliberately reverse the roster and put QA first.

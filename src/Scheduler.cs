@@ -356,6 +356,17 @@ namespace AgentDeck
                     run.path = Path.Combine(root, "result");
                 }
                 Git(source, "worktree", "add", "-b", run.branch, run.path, sha);
+                if (!String.IsNullOrEmpty(run.pluginId))
+                {
+                    // Apply each prerequisite once, in a temporary index, before dispatch.
+                    if (run.pluginInputs.Length > 0)
+                    {
+                        Phase("dependencies", "正在合并已验收的前置成果");
+                        try { Recovery.Apply(run.path, run.pluginInputs, Token); }
+                        catch (InvalidOperationException) { throw new InvalidOperationException("前置成果有冲突或校验失败，已停止分派"); }
+                    }
+                    run.pluginBaseTree = Git(run.path, "write-tree");
+                }
                 PrepareCandidate();
                 if (run.reader == "@lead")
                     RunLead(out status, out outcome);

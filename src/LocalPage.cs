@@ -89,7 +89,7 @@ namespace AgentDeck
                 return;
             }
             string path = first[1];
-            if (relay == null && first[0] == "GET" && new[] { "/", "/style.css", "/app.js", "/models.js", "/deck.js", "/deck.css", "/local.css", "/replies.js", "/replies.css" }.Contains(path))
+            if (relay == null && first[0] == "GET" && new[] { "/", "/style.css", "/app.js", "/models.js", "/deck.js", "/deck.css", "/local.css", "/replies.js", "/replies.css", "/plugins.js" }.Contains(path))
             {
                 string file = path == "/" ? "index.html" : path.Substring(1);
                 using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(file)))
