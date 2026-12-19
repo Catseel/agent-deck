@@ -41,7 +41,7 @@ namespace AgentDeck
         {
             // Per-process overrides never touch the user's Codex config or contain upstream credentials.
             return new[] { "app-server", "--stdio", "-c", "model_provider=\"agentdeck\"",
-                "-c", "model_providers.agentdeck={name=\"Agent Deck\",base_url=\"" + page.ModelUrl +
+                "-c", "model_providers.agentdeck={name=\"Agent Producer\",base_url=\"" + page.ModelUrl +
                     "\",wire_api=\"responses\",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}" };
         }
 

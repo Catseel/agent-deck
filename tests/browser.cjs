@@ -7,7 +7,7 @@ const {setTimeout:wait}=require('node:timers/promises')
 const root=path.resolve(__dirname,'..')
 const home=fs.mkdtempSync(path.join(root,'.tmp-ui-'))
 const output=path.join(root,'docs/screenshots/agent-console')
-const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe'),['--headless',home],{windowsHide:true})
+const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentProducer.exe'),['--headless',home],{windowsHide:true})
 async function main(){
   let browser
   try {
@@ -36,6 +36,7 @@ async function main(){
     }
     await page.goto(endpoint)
     await page.getByText('Codex 已连接',{exact:true}).waitFor({timeout:45000})
+    assert.equal((await page.locator('.brand').textContent()).trim(),'Agent Producer')
     await shot('overview')
     await click('nav:models')
     await shot('models')
@@ -193,6 +194,7 @@ async function main(){
     console.log('PASS project conversation paging, refresh, text escaping and progress')
     for(const width of [1366,1024,768,390,320]){
       await page.setViewportSize({width,height:850})
+      assert.ok(await page.locator('.brand').evaluate(el=>el.scrollWidth<=el.clientWidth), 'AP brand overflows '+width)
       for(const view of ['dashboard','team','models','settings','history','usage']){
         await click('nav:'+view)
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),view+' overflows '+width)

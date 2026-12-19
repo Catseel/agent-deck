@@ -34,7 +34,7 @@ namespace AgentDeck
             var root = Path.Combine(localData, "AgentDeckStudio");
             if (args.Length == 0) return new DesktopProfile(root, "", "");
 
-            const string syntax = "请使用 AgentDeck.exe --project \"本地项目绝对路径\" [--name \"显示名称\"]";
+            const string syntax = "请使用 AgentProducer.exe --project \"本地项目绝对路径\" [--name \"显示名称\"]";
             if (args.Length != 2 && args.Length != 4) throw new ArgumentException(syntax);
             string project = null, name = null;
             for (int i = 0; i < args.Length; i += 2)

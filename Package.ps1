@@ -17,7 +17,7 @@ if (!$SkipBuild) {
 }
 
 # Keep the archive layout explicit. Never walk the project or shortcuts directory.
-$names = @('AgentDeck.exe', 'README.md', 'tools/New-ProjectShortcut.ps1')
+$names = @('AgentProducer.exe', 'README.md', 'tools/New-ProjectShortcut.ps1')
 foreach ($name in @('tools') + $names) {
     $item = Get-Item -LiteralPath (Join-Path $PSScriptRoot $name)
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked input: $name" }
@@ -28,7 +28,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $dist = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'dist'))
 if ($dist.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing a linked dist directory.' }
-$result = Join-Path $dist.FullName 'AgentDeck-win-x64.zip'
+$result = Join-Path $dist.FullName 'AgentProducer-win-x64.zip'
 $temp = Join-Path $dist.FullName ([IO.Path]::GetRandomFileName())
 try {
     $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
@@ -48,7 +48,7 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($Path)
         try {
-            $entry = $archive.GetEntry('AgentDeck.exe')
+            $entry = $archive.GetEntry('AgentProducer.exe')
             $reader = [IO.BinaryReader]::new($entry.Open())
             try { $app = [Reflection.Assembly]::ReflectionOnlyLoad($reader.ReadBytes($entry.Length)) }
             finally { $reader.Dispose() }
@@ -59,7 +59,7 @@ try {
             if (!($info.ResourceLocation -band [Reflection.ResourceLocation]::Embedded)) { exit 1 }
         }
     } -Args $temp
-    if ($LASTEXITCODE -ne 0) { throw 'Expected the x64 desktop AgentDeck.exe with embedded WebView2 resources. Run .\Build.cmd.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Expected the x64 desktop AgentProducer.exe with embedded WebView2 resources. Run .\Build.cmd.' }
 
     # Publish only a completed archive and preserve the last good ZIP on errors.
     if ([IO.File]::Exists($result)) {

@@ -64,7 +64,7 @@ function usagePage() {
       const value=data.categories.find(x=>x.kind===k)?.stats.tokens||0
       return `<div class="row"><span>${labels[k]}</span><progress max="${Math.max(totals.tokens,1)}" value="${value}"></progress><strong>${count(value)}</strong></div>`
     }).join('')}</div>
-    <div class="note">${icon('token',16)}仅统计本机 Agent Deck 收到的用量。缓存已计入输入，按首次调用的本地日期归集。${meterScope==='project'?'连接测试不归属项目。':''}</div></section>
+    <div class="note">${icon('token',16)}仅统计本机 Agent Producer 收到的用量。缓存已计入输入，按首次调用的本地日期归集。${meterScope==='project'?'连接测试不归属项目。':''}</div></section>
     ${totals.missing?`<p class="alert">${totals.missing} 轮调用的用量尚未完整上报。上方只累计已知值，实际用量可能更高。</p>`:''}
     ${table('按成员统计','team',people)}${table('按模型统计','models',models)}`
 }
@@ -107,7 +107,7 @@ async function profileUsage() {
     const labels={tokens:'总 Token',input:'输入',output:'输出',cached:'缓存输入'}
     panel.innerHTML=`<small>${count(profiles)} 个有记录的工作区 · ${count(total.count)} 轮调用</small>
       ${Object.keys(labels).map(k=>`<div class="row"><span>${labels[k]}</span><b>${count(total[k])}</b></div>`).join('')}
-      <small>缓存已计入输入。只汇总 Agent Deck 在本机保存的用量。</small>
+      <small>缓存已计入输入。只汇总 Agent Producer 在本机保存的用量。</small>
       ${incomplete||total.missing?'<p class="alert">部分记录未能读取或用量未完整上报，实际用量可能更高。</p>':''}`
   } catch(e) { if(panel.isConnected) panel.textContent=e.message }
 }

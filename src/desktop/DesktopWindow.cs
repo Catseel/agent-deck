@@ -27,7 +27,7 @@ namespace AgentDeck
             this.host = host;
             profile = Path.Combine(home, "WebView2");
             CoreWebView2Environment.SetLoaderDllFolderPath(loader);
-            Text = "Agent Deck 桌面版";
+            Text = "Agent Producer (AP)";
             Icon = Icon.ExtractAssociatedIcon(typeof(DesktopApp).Assembly.Location);
             BackColor = Color.FromArgb(246, 247, 251);
             StartPosition = FormStartPosition.CenterScreen;
@@ -193,7 +193,7 @@ namespace AgentDeck
             BeginInvoke((Action)(() => {
                 try
                 {
-                    using (var dialog = new SaveFileDialog { Title = "导出团队配置", FileName = "agent-deck.json",
+                    using (var dialog = new SaveFileDialog { Title = "导出团队配置", FileName = "agent-producer.json",
                         Filter = "团队配置 (*.json)|*.json", DefaultExt = "json", OverwritePrompt = true })
                     {
                         if (dialog.ShowDialog(this) == DialogResult.OK) args.ResultFilePath = dialog.FileName;

@@ -28,7 +28,7 @@ namespace AgentDeck
             }
             catch (Exception error)
             {
-                MessageBox.Show("桌面版启动失败\n" + error.GetBaseException().Message, "Agent Deck", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("桌面版启动失败\n" + error.GetBaseException().Message, "Agent Producer", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -83,7 +83,7 @@ namespace AgentDeck
                 using (var window = new DesktopWindow(host, profile.Home, loader))
                 using (var timer = new System.Windows.Forms.Timer { Interval = 400 })
                 {
-                    if (profile.Project.Length > 0) window.Text = "Agent Deck · " + profile.Name;
+                    if (profile.Project.Length > 0) window.Text = "Agent Producer · " + profile.Name;
                     timer.Tick += (s, e) => {
                         if (!show.WaitOne(0)) return;
                         if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;

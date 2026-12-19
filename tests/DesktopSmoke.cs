@@ -57,7 +57,7 @@ class DesktopSmoke
         await Expect("state.env.ready && state.env.sandbox && state.project==='' && state.usage.all.total.tokens===0");
         await Expect("[...document.querySelectorAll('nav button')].map(el=>el.textContent.trim()).join('|')==='总览|Agent 管理|模型中心|任务管理|配置与迁移|Token 用量'");
         await Expect("document.querySelectorAll('.people button').length===7 && document.querySelector('.connection').innerText.includes('Codex 已连接')");
-        await Expect("document.querySelectorAll('.node').length===6 && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('桌面版')");
+        await Expect("document.querySelectorAll('.node').length===6 && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('AP') && document.querySelector('.brand').textContent.trim()==='Agent Producer' && document.title.startsWith('Agent Producer')");
         await Expect("location.origin==='https://agentdeck.invalid' && !dialog.open");
         Console.WriteLine("PASS EXE assets, virtual origin, six roles, Codex handshake");
         Console.WriteLine("Brand height, content and container widths: " + await Eval("((el)=>[el.offsetHeight,el.scrollWidth,el.clientWidth])(document.querySelector('.brand'))"));

@@ -33,7 +33,7 @@ namespace AgentDeck
                             return;
                         }
                         Application.EnableVisualStyles();
-                        using (var tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Agent Deck · 协作台", Visible = true })
+                        using (var tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Agent Producer · 协作台", Visible = true })
                         using (var timer = new System.Windows.Forms.Timer { Interval = 500 })
                         {
                             EventHandler open = (s, e) => Process.Start(new ProcessStartInfo(page.Url) { UseShellExecute = true });
@@ -41,7 +41,7 @@ namespace AgentDeck
                             tray.ContextMenu = new ContextMenu();
                             tray.ContextMenu.MenuItems.Add("打开协作台", open);
                             tray.ContextMenu.MenuItems.Add("退出", (s, e) => {
-                                if (!host.Busy || MessageBox.Show("退出会停止当前任务，确定退出？", "Agent Deck",
+                                if (!host.Busy || MessageBox.Show("退出会停止当前任务，确定退出？", "Agent Producer",
                                     MessageBoxButtons.YesNo) == DialogResult.Yes) Application.Exit();
                             });
                             timer.Tick += (s, e) => { if (signal.WaitOne(0)) open(s, e); };
@@ -55,7 +55,7 @@ namespace AgentDeck
             catch (Exception ex)
             {
                 if (headless) File.WriteAllText(Path.Combine(home, "error.txt"), ex.ToString());
-                else MessageBox.Show(ex.Message, "Agent Deck");
+                else MessageBox.Show(ex.Message, "Agent Producer");
             }
         }
     }

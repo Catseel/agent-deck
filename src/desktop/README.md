@@ -1,6 +1,6 @@
-# Agent Deck 桌面窗口
+# Agent Producer 桌面窗口
 
-使用项目根目录的 `Build.cmd` 生成单文件 `AgentDeck.exe`。完整操作说明见 [项目文档](../../README.md)。
+使用项目根目录的 `Build.cmd` 生成单文件 `AgentProducer.exe`。完整操作说明见 [项目文档](../../README.md)。
 
 `DesktopApp.cs` 负责本机单实例、独立配置目录和 WebView2 组件加载。`DesktopWindow.cs` 在应用内提供虚拟源、界面资源、模型与任务接口以及配置导出窗口。
 

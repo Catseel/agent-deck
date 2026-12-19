@@ -6,7 +6,7 @@ using System.Web.Script.Serialization;
 using System.Threading;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
-// Deterministic, offline App Server for integration tests. Never packaged in AgentDeck.exe.
+// Deterministic, offline App Server for integration tests. Never packaged in AgentProducer.exe.
 class FakeCodex
 {
     static JavaScriptSerializer json = new JavaScriptSerializer();

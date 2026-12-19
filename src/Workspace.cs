@@ -133,7 +133,7 @@ namespace AgentDeck
                 Copy(source, dest, file, ref bytes);
             }
             Processes.Git(dest, token, "add", "-A", "--", ".");
-            Processes.Git(dest, token, "-c", "user.name=Agent Deck", "-c", "user.email=local@agentdeck.invalid",
+            Processes.Git(dest, token, "-c", "user.name=Agent Producer", "-c", "user.email=local@agentdeck.invalid",
                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=NUL", "commit", "--allow-empty", "-m", "Local source snapshot");
             return count;
         }

@@ -37,7 +37,7 @@ namespace AgentDeck
 
         void Initialize()
         {
-            Request("initialize", new { clientInfo = new { name = "agent_deck", title = "Agent Deck", version = "1.0.0" } });
+            Request("initialize", new { clientInfo = new { name = "agent_deck", title = "Agent Producer", version = "1.0.0" } });
             Send(new { method = "initialized", @params = new {} });
         }
 
