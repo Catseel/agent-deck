@@ -68,10 +68,13 @@ header .actions {flex-shrink:0}
   #sidebar .connection {padding-block:8px;margin-top:8px}
   .project-strip {padding-block:10px}
 }
+@media (min-width:761px) and (max-width:1190px) {
+  #sidebar .brand {margin-inline:2px;font-size:16px;gap:5px}
+  #sidebar .brand span {width:30px;height:30px;flex-shrink:0}
+}
 @media (min-width:761px) and (max-width:1000px) {
   :root {--aside:172px}
   #sidebar {position:fixed;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;width:var(--aside);padding-inline:8px;border-right:1px solid var(--line)}
-  #sidebar .brand {margin-inline:5px;font-size:17px}
   #sidebar .roster,#sidebar .connection {display:flex}
   #sidebar nav {display:grid}
   #sidebar nav button {padding-inline:12px;font-size:13px}

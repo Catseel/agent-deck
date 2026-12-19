@@ -8,7 +8,7 @@ const {setTimeout:wait}=require('node:timers/promises')
 const root=path.resolve(__dirname,'..')
 const tmp=fs.mkdtempSync(path.join(process.env.AGENT_DECK_TEST_DIR||root,'.tmp-local-'))
 const home=path.join(tmp,'profile'), repo=path.join(tmp,'project')
-const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe')
+const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentProducer.exe')
 const key='test-local-ephemeral'
 const ids=['local-model:v1','local-model:dev']
 const errors=[]

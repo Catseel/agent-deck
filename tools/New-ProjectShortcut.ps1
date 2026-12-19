@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Project,
     [string]$Name,
-    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AgentDeck.exe'),
+    [string]$Exe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AgentProducer.exe'),
     [string]$ProjectApp
 )
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ if (!$Name -or $Name.Length -gt 80 -or $Name.IndexOfAny([IO.Path]::GetInvalidFil
     throw 'Choose a valid shortcut name of 1 to 80 characters.'
 }
 $dir = Join-Path $app.DirectoryName 'shortcuts'
-$fileName = "Agent Deck - " + $Name + ".lnk"
+$fileName = "Agent Producer - " + $Name + ".lnk"
 $destination = Join-Path $dir $fileName
 $arguments = '--project "' + $path + '" --name "' + $Name + '"'
 if ($arguments.Length -gt 255 -or $destination.Length -ge 260) { throw 'Path or shortcut name is too long.' }
@@ -39,9 +39,9 @@ function Set-DeckLink([string]$LinkPath, [IO.FileInfo]$Target, [string]$Options,
     if ($exists) {
         if ($link.TargetPath -eq $Target.FullName -and $link.Arguments -ceq $Options -and
             $link.WorkingDirectory -eq $Target.DirectoryName) { return }
-        # Migrate only a stock Agent Deck link after verifying the alternate entry.
+        # Migrate only a stock Agent Producer link after verifying the alternate entry.
         if (!$ReplaceDeck -or $link.TargetPath -ne $app.FullName -or $link.Arguments -cne $arguments -or
-            $link.WorkingDirectory -ne $app.DirectoryName -or $link.Description -cne "Agent Deck - $Name" -or
+            $link.WorkingDirectory -ne $app.DirectoryName -or $link.Description -cne "Agent Producer - $Name" -or
             $link.Hotkey -or $link.WindowStyle -ne 1 -or $link.IconLocation -notin @('',',0')) {
             throw "A different shortcut exists. Choose another name: $LinkPath"
         }
@@ -67,10 +67,10 @@ if ($PSBoundParameters.ContainsKey('ProjectApp')) {
     $deckLink = Join-Path $alternate $fileName
     if ($deckLink.Length -ge 260) { throw 'Shortcut path is too long.' }
     Initialize-DeckLinkDirectory $alternate
-    Set-DeckLink $deckLink $app $arguments "Agent Deck - $Name"
+    Set-DeckLink $deckLink $app $arguments "Agent Producer - $Name"
     # Native apps own their startup arguments and data directories.
     Set-DeckLink $destination $native '' "$Name · $($native.BaseName)" -ReplaceDeck
 } else {
-    Set-DeckLink $destination $app $arguments "Agent Deck - $Name"
+    Set-DeckLink $destination $app $arguments "Agent Producer - $Name"
 }
 Get-Item -LiteralPath $destination

@@ -1,23 +1,25 @@
-# Agent Deck
+# Agent Producer（AP）
 
-**拿到 ZIP 后，解压到普通文件夹，双击 `AgentDeck.exe` 即可打开桌面版。** 有源码时，在项目根目录运行 `.\Package.ps1` 可以生成同样的便携包。
+Agent Producer 是原 Agent Deck 开发版的新名称。公开仓库 [Catseel/agent-deck](https://github.com/Catseel/agent-deck) 保留原地址与版本历史。AP 面向开发人员，提供多 Agent 协作、项目环境检查、模型管理、任务审核和用量统计。
 
-本说明适用于 Windows x64 的 Agent Deck 通用版。小程序「交付工作台」和修仙「Agent 控制台」分别保留自己的界面、安装包和数据，见下方「项目原版的打包与安装」。
+**拿到 ZIP 后，解压到普通文件夹，双击 `AgentProducer.exe` 即可打开桌面版。** 有源码时，在项目根目录运行 `.\Package.ps1` 可以生成同样的便携包。
 
-## 安装通用版
+本说明适用于 Windows x64 的 Agent Producer 通用版。小程序「交付工作台」和修仙「Agent 控制台」分别保留自己的界面、安装包和数据，见下方「项目原版的打包与安装」。
+
+## 安装 Agent Producer
 
 1. **准备运行环境**　使用 Windows 10/11 x64。已安装 [.NET Framework 4.8 或更新的 4.x 运行时](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48) 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) 的电脑可直接使用。离线安装 WebView2 时选择 Evergreen Standalone Installer 的 x64 版。
-2. **解压**　将 `AgentDeck-win-x64.zip` 全部解压到可写的固定目录，例如 `D:\Apps\Agent Deck`。目录中应有 `AgentDeck.exe`、`README.md` 和 `tools\New-ProjectShortcut.ps1`。不要从压缩包的预览窗口启动。若只拿到桌面 EXE，也能单独运行。
-3. **打开**　双击 `AgentDeck.exe`，看到「总览」和左侧团队列表即表示窗口加载成功。首次运行会在 `%LOCALAPPDATA%\AgentDeckStudio` 创建数据目录。应用没有安装向导，也不需要新建 GitHub 仓库。
+2. **解压**　将 `AgentProducer-win-x64.zip` 全部解压到可写的固定目录，例如 `D:\Apps\Agent Producer`。目录中应有 `AgentProducer.exe`、`README.md` 和 `tools\New-ProjectShortcut.ps1`。不要从压缩包的预览窗口启动。若只拿到桌面 EXE，也能单独运行。
+3. **打开**　双击 `AgentProducer.exe`，看到「总览」和左侧团队列表即表示窗口加载成功。首次运行会在 `%LOCALAPPDATA%\AgentDeckStudio` 创建数据目录。应用没有安装向导，也不需要新建 GitHub 仓库。
 4. **启用开发任务**　安装 [Git for Windows](https://git-scm.com/install/windows) 和 [Codex CLI](https://developers.openai.com/codex/cli/)，按 [Windows 沙箱说明](https://developers.openai.com/codex/windows/) 配置。使用 Codex 账号时运行 `codex login`。即使使用本地模型，任务仍通过 Codex CLI 执行工具调用和沙箱操作。目标项目所需的 Node.js、Python 等依赖按扫描结果另行安装。
-5. **验收**　重启 Agent Deck，在「配置与迁移 → 本机环境」点「重新检查」。选择可信的项目根目录，确认扫描结果，再尝试单成员只读任务，例如“列出这个仓库的测试命令，不要执行”。只查看界面和自动扫描不会发起模型请求。测试连接和实际任务可能产生用量。
+5. **验收**　重启 Agent Producer，在「配置与迁移 → 本机环境」点「重新检查」。选择可信的项目根目录，确认扫描结果，再尝试单成员只读任务，例如“列出这个仓库的测试命令，不要执行”。只查看界面和自动扫描不会发起模型请求。测试连接和实际任务可能产生用量。
 
 可在新的 PowerShell 窗口检查命令和压缩包校验值。若发布者提供了 SHA256，请对照完整值。桌面 EXE 尚未签名。
 
 ```powershell
 git --version
 codex --version
-Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentDeck-win-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentProducer-win-x64.zip
 ```
 
 ### 8 GB 内存电脑
@@ -37,7 +39,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentDeck-win-x64.zip
 
 ### 更新、迁移和卸载
 
-- **更新**　先等任务结束并关闭所有通用版窗口。在原目录替换 EXE、说明和快捷方式脚本，保留 `shortcuts`。重新启动后检查工作区和团队。需要回退时，关闭窗口后换回留存的旧版程序。
+- **更新**　先等任务结束并关闭全部 AP 和旧版 Agent Deck 窗口。AP 更新时替换程序、说明和快捷方式脚本，保留 `shortcuts`。从旧版首次迁移时按下方「创建项目入口」重建快捷方式。
 - **换机**　在原机导出团队配置，在新机解压程序后导入。重新选择本地项目、登录并设置服务地址和密钥。按新机路径创建快捷方式，旧电脑的 `.lnk` 不可直接复用。
 - **卸载**　退出程序后可以移除应用目录和快捷方式。用户数据独立保存。清理数据目录前先确认 `work` 中没有待交付的改动，并保留需要的任务、回复和计量记录。
 
@@ -46,7 +48,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentDeck-win-x64.zip
 | 现象 | 处理 |
 | --- | --- |
 | 无法打开或提示 WebView2 错误 | 检查 x64 运行环境，安装或修复 WebView2 Runtime，确认用户数据目录可写后重试 |
-| Git 或 Codex 未连接 | 先在新终端检查版本和登录状态。安装后重启 Agent Deck，让程序读取新的 PATH |
+| Git 或 Codex 未连接 | 先在新终端检查版本和登录状态。安装后重启 Agent Producer，让程序读取新的 PATH |
 | 任务显示等待其他窗口 | 检查其他节省内存窗口的任务或初始化，完成后会自动继续。也可停止本次排队 |
 | 8 GB 电脑仍然卡顿 | 先确认页面显示「节省内存 · 逐个执行」，再检查本地模型、构建工具和其他窗口的占用 |
 | 打开后没有小程序或修仙的专属菜单 | 通用版只加载通用团队，请启动对应项目的原版 EXE |
@@ -59,30 +61,19 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentDeck-win-x64.zip
 4. 在「任务管理」新建任务。选择「团队开发」「只读分析」或「交给主控」，输入需求和验收标准。保存草稿不会启动模型。点「启动任务」后可查看进度、停止、查看阶段回复、复制结果目录或复用之前的任务说明。
 5. 在「Token 用量」查看累计、今天或当前项目的用量，以及按成员和模型的明细。
 
-## 打开项目原版或 Agent Deck 通用版
+## 创建项目入口
 
-本机已配置的入口位于 `G:\CodeBase\Agent Deck\shortcuts`，顶层各入口保留自己的界面和业务功能。下表中的路径只对应这台开发机。其他电脑解压便携包后可直接打开 EXE，或按本节末尾的命令重新创建快捷方式。
+在 AP 根目录使用以下命令。用实际项目路径替换示例路径，脚本会在 `shortcuts` 下创建 `Agent Producer - 示例.lnk`。入口按项目目录隔离团队和历史记录，同一台电脑可同时打开不同项目。
 
-| 顶层快捷方式 | 打开的程序 | 识别方式 |
-| --- | --- | --- |
-| 小程序自动开发 | 交付工作台.exe | 深蓝侧栏，委托工单、需求报价、对客话术、上线流程。截图中的「输入与输出」「成员用量」「最近调用」位于这里的「Token 用量」页 |
-| 修仙 | XiuxianAgents.exe | 深绿侧栏，工作总览、任务看板、任务与会话、用量与限额。使用带回复修复的 replies 完整包 |
-| Xingma | AgentDeck.exe | 浅色侧栏、紫色选中项，绑定 Travis 项目 |
+```powershell
+.\tools\New-ProjectShortcut.ps1 -Project "D:\Projects\示例" -Name "示例"
+.\AgentProducer.exe --project "D:\Projects\示例" --name "示例"
+```
 
-小程序原版沿用本机交付工作台的订单和配置。修仙原版优先使用曾在控制台选定的工作树，否则从程序所在目录向上识别修仙项目。当前完整包位于 `G:\Tools\Codx_worktree\xiuxian-agent-console-20261212\xiuxian\desktop\release\replies\XiuxianAgents-win32-x64`。保留整个目录及所在工作树，单独复制 EXE 会缺少依赖。若切换工作树，角色和任务记录随工作树变化。
-
-要使用通用版，打开 `shortcuts\通用版` 里的小程序或修仙快捷方式。它们和 Xingma 顶层入口共用同一个 AgentDeck.exe。下面的功能和用量说明适用于通用版。
-
-| 入口 | 本地项目目录 |
-| --- | --- |
-| Xingma | `G:\CodeBase\Mywebsite\zoulema\Travis` |
-| 小程序自动开发 | `G:\CodeBase\微信小程序自动开发` |
-| 修仙 | `G:\CodeBase\Mywebsite\Catseel\xiuxian` |
-
-- **同步范围**　更新 AgentDeck.exe 会更新各通用版窗口。小程序和修仙原版分别构建和升级，配置、回复和用量各自保存。通用版的跨工作区统计只汇总 Agent Deck 自己的调用。
+- **升级旧入口**　旧版 `.lnk` 仍指向 `AgentDeck.exe`。首次改用 AP 时请关闭旧版，在 AP 目录按相同的项目路径重新创建快捷方式。新旧程序共用原来的单实例标识和数据目录，同一项目只开启一个窗口。保留旧安装目录可以回退。
+- **同步范围**　升级 AP 后，使用该程序的入口共享新版本。项目专属控制台仍单独构建和发布。跨工作区计量只汇总本机工作区记录。
 - **共享团队模板**　在一个窗口的「配置与迁移」导出 JSON。先备份目标窗口的团队，再导入模板。导入会整体替换团队，名字、角色规则、模型选择和预算只复制一次。后续修改相互独立，连接地址和密钥需分别设置。
 - **项目数据**　直接双击 EXE 仍打开原来的默认窗口。每个快捷方式按项目的绝对路径另存团队、模型连接、草稿、任务、回复和计量到 `%LOCALAPPDATA%\AgentDeckStudio\projects\<路径哈希>`。改显示名不影响数据。移动项目目录后要为新路径创建入口，新路径使用独立的数据目录。
-- **新增入口**　在 Agent Deck 目录打开 PowerShell，执行 `.\tools\New-ProjectShortcut.ps1 -Project "D:\Projects\示例" -Name "示例"`。也可直接运行 `.\AgentDeck.exe --project "D:\Projects\示例" --name "示例"`。入口只引用本地项目路径，启动与扫描不会改写目标项目。
 
 创建入口时可给脚本加上 `-ProjectApp "D:\应用\项目控制台.exe"`。脚本先为通用版保存独立快捷方式，再让顶层入口直接启动指定程序。原版程序自行选择项目与数据目录。脚本不替换其他程序的快捷方式。
 
@@ -134,7 +125,7 @@ Git 项目请选择仓库根目录。原目录未提交改动不会带入任务�
 - 数据目录为 `%LOCALAPPDATA%\AgentDeckStudio`。`work` 保存工作树，`usage` 保存计量，`history` 保存报告。团队、项目、草稿与连接各自保存。模型密钥按 Windows 账户加密。高级初始化可复用本机 `%LOCALAPPDATA%\AgentDeckTools` 工具缓存。
 - 在「配置与迁移」导出团队 JSON，换机后复制 EXE 和配置并导入。模型服务地址、密钥、项目路径、用量和历史记录留在原电脑，请在新电脑重新配置连接和目录。
 
-## 从源码打包通用版
+## 从源码打包 AP
 
 在包含 `Build.cmd`、`Package.ps1` 和 `src` 的源码根目录打开 PowerShell。构建使用 Windows PowerShell 5.1、系统自带的 .NET Framework x64 C# 编译器和 WebView2 SDK。首次构建会从 NuGet 下载指定版本的 SDK，并检查微软签名、文件版本及加载器架构。
 
@@ -143,7 +134,7 @@ Git 项目请选择仓库根目录。原目录未提交改动不会带入任务�
 .\Package.ps1
 ```
 
-成功后得到根目录的 `AgentDeck.exe` 和 `dist\AgentDeck-win-x64.zip`。终端会打印 ZIP 的 SHA256。打包脚本只收录桌面 EXE、README 和快捷方式脚本，并校验内嵌 WebView2 资源。源码、项目文件、机器绑定的快捷方式、用户数据、模型权重和其他项目 EXE 均不随包分发。
+成功后得到根目录的 `AgentProducer.exe` 和 `dist\AgentProducer-win-x64.zip`。终端会打印 ZIP 的 SHA256。打包脚本只收录桌面 EXE、README 和快捷方式脚本，并校验内嵌 WebView2 资源。源码、项目文件、机器绑定的快捷方式、用户数据、模型权重和其他项目 EXE 均不随包分发。
 
 根据用途也可以选用下列命令，无需依次执行。
 

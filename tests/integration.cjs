@@ -9,7 +9,7 @@ const tmp=fs.mkdtempSync(path.join(root,'.tmp-deck-'))
 const repo=path.join(tmp,'测试 project')
 const home=path.join(tmp,'data')
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
-const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe')
+const exe=process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentProducer.exe')
 const fixture=path.join(tmp,'codex.exe')
 const env={...process.env}
 const key=Object.keys(env).find(k=>k.toLowerCase()==='path')

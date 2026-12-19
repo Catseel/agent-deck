@@ -92,7 +92,7 @@ function status(a) {
 function sidebar() {
   const {team, env} = state
   const roster=[...team.agents,team.initializer]
-  return `<div class="brand"><span>${icon('logo',25)}</span>Agent Deck</div>
+  return `<div class="brand"><span>${icon('logo',25)}</span>Agent Producer</div>
     <nav>${Object.entries(pages).map(([id,title])=>button('nav:'+id,title,id,view===id?'chosen':'')).join('')}</nav>
     <div class="roster"><div class="label">我的团队 <small>${roster.length}</small>${button('new','＋',null,'quiet',state.busy)}</div>
     <div class="people">${roster.map(a=>`<button title="编辑或重命名 · ${esc(a.name)}" data-do="agent:${a.id}">${avatar(a)}<span class="truncate">${esc(a.name)}</span><i class="dot ${status(a)}"></i></button>`).join('')}</div></div>
@@ -331,7 +331,7 @@ document.addEventListener('click', async e=>{
     case 'export': {
       const link=document.createElement('a')
       link.href=URL.createObjectURL(new Blob([JSON.stringify(state.team,null,2)],{type:'application/json'}))
-      link.download='agent-deck.json'
+      link.download='agent-producer.json'
       link.click()
       setTimeout(()=>URL.revokeObjectURL(link.href),1000)
       break
@@ -346,7 +346,7 @@ document.addEventListener('change', async e=>{
   e.target.value=''
   if(file.size>1048576) throw Error('配置文件超过 1 MB')
   const config=JSON.parse(await file.text())
-  if(config?.version!==1 || !Array.isArray(config.agents)) throw Error('请选择 Agent Deck 导出的配置文件')
+  if(config?.version!==1 || !Array.isArray(config.agents)) throw Error('请选择 Agent Producer 或旧版 Agent Deck 导出的配置文件')
   if(confirm('将替换当前配置，共 '+config.agents.length+' 名成员。请只导入可信规则。')) await save(config)
 })
 document.addEventListener('submit',async e=>{

@@ -1,9 +1,9 @@
 /* Desktop-only details. The browser build keeps its own stylesheet unchanged. */
 body { background: #f6f7fb }
-.brand { margin-inline: 3px; gap: 6px; font-size: 18px; white-space: nowrap }
+.brand { margin-inline: 3px; gap: 6px; font-size: 17px; white-space: nowrap }
 .brand span { flex-shrink: 0 }
 .brand::after {
-  content: "桌面版";
+  content: "AP";
   color: #6556c9;
   background: #f0eeff;
   font-weight: 500;

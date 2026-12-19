@@ -1,6 +1,6 @@
 ﻿param(
-    [string]$DesktopExe = (Join-Path $PSScriptRoot '..\AgentDeck.exe'),
-    [string]$ProtocolExe = (Join-Path $PSScriptRoot '..\src\artifacts\win-x64\AgentDeck.exe')
+    [string]$DesktopExe = (Join-Path $PSScriptRoot '..\AgentProducer.exe'),
+    [string]$ProtocolExe = (Join-Path $PSScriptRoot '..\src\artifacts\win-x64\AgentProducer.exe')
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -9,12 +9,12 @@ $test = Join-Path $PSScriptRoot ('artifacts\package ' + [guid]::NewGuid().ToStri
 $folder = [IO.Directory]::CreateDirectory("$test\项目 目录").FullName
 $sdk = [IO.Directory]::CreateDirectory("$test\离线 SDK").FullName
 $script = Join-Path $folder 'Package.ps1'
-$package = Join-Path $folder 'dist\AgentDeck-win-x64.zip'
+$package = Join-Path $folder 'dist\AgentProducer-win-x64.zip'
 [IO.Directory]::CreateDirectory("$folder\tools") | Out-Null
 [IO.Directory]::CreateDirectory("$folder\shortcuts") | Out-Null
 Copy-Item -LiteralPath "$root\Package.ps1","$root\README.md" -Destination $folder
 Copy-Item -LiteralPath "$root\tools\New-ProjectShortcut.ps1" -Destination "$folder\tools"
-Copy-Item -LiteralPath $DesktopExe -Destination "$folder\AgentDeck.exe"
+Copy-Item -LiteralPath $DesktopExe -Destination "$folder\AgentProducer.exe"
 foreach ($extra in 'shortcuts\test.lnk', 'tools\test.lnk', 'settings.json', '.env') {
     [IO.File]::WriteAllText((Join-Path $folder $extra), 'must not ship')
 }
@@ -35,7 +35,7 @@ exit /b 0
 function Assert-DeckPackage {
     $archive = [IO.Compression.ZipFile]::OpenRead($package)
     try {
-        $expected = @('AgentDeck.exe','README.md','tools/New-ProjectShortcut.ps1')
+        $expected = @('AgentProducer.exe','README.md','tools/New-ProjectShortcut.ps1')
         if ($archive.Entries.Count -ne $expected.Count) { throw 'Unexpected package contents.' }
         foreach ($name in $expected) {
             $entry = $archive.GetEntry($name)
@@ -69,11 +69,11 @@ Assert-DeckPackage
 $stamp = (Get-FileHash -LiteralPath $package).Hash
 [IO.File]::WriteAllText("$folder\Build.cmd", '@exit /b 1')
 Assert-DeckRejection { & $script } 'Desktop build failed'
-Copy-Item -LiteralPath $ProtocolExe -Destination "$folder\AgentDeck.exe" -Force
+Copy-Item -LiteralPath $ProtocolExe -Destination "$folder\AgentProducer.exe" -Force
 Assert-DeckRejection { & $script -SkipBuild } 'Expected the x64 desktop'
 if (@(Get-ChildItem -LiteralPath "$folder\dist" -Force).Count -ne 1) { throw 'Unexpected packaging leftovers.' }
 # Confirm that a subsequent valid desktop package still succeeds.
-Copy-Item -LiteralPath $DesktopExe -Destination "$folder\AgentDeck.exe" -Force
+Copy-Item -LiteralPath $DesktopExe -Destination "$folder\AgentProducer.exe" -Force
 & $script -SkipBuild | Out-Null
 Assert-DeckPackage
 Write-Output 'PASS ZIP allowlist and hashes, offline SDK routing, SkipBuild, failed build and protocol host rejection'

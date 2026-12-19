@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$desktop = Join-Path $root 'src\artifacts\desktop\AgentDeck.exe'
+$desktop = Join-Path $root 'src\artifacts\desktop\AgentProducer.exe'
 $tmp = Join-Path $root ('tests\artifacts\desktop-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -Path $tmp -ItemType Directory -Force | Out-Null
 $runner = Join-Path $tmp 'DesktopSmoke.exe'

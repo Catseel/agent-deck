@@ -86,7 +86,7 @@ async function main(){
     git('init','-b','main')
     git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-m','base')
   git('remote','add','origin',repo)
-  const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentDeck.exe'),['--headless',home],{env,cwd:tmp,windowsHide:true,stdio:'ignore'})
+  const app=spawn(process.env.AGENT_DECK_TEST_EXE||path.join(root,'src/artifacts/win-x64/AgentProducer.exe'),['--headless',home],{env,cwd:tmp,windowsHide:true,stdio:'ignore'})
   try {
     for(let n=0;n<100&&!fs.existsSync(path.join(home,'endpoint.txt'));n++) await wait(100)
     const [url,key]=fs.readFileSync(path.join(home,'endpoint.txt'),'utf8').trim().split('#')

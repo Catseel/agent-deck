@@ -5,7 +5,7 @@ $version = "1.0.2365.46"
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root "artifacts\desktop"
 $cache = Join-Path $root "artifacts\sdk"
-$exe = Join-Path $out 'AgentDeck.exe'
+$exe = Join-Path $out 'AgentProducer.exe'
 New-Item -Path $out,$cache -ItemType Directory -Force | Out-Null
 $files = [ordered]@{
     "Microsoft.Web.WebView2.Core.dll" = "lib/net462/Microsoft.Web.WebView2.Core.dll"
@@ -59,7 +59,7 @@ $options += "/resource:$PSScriptRoot\desktop.css,desktop.css"
 
 # Draw the same three-layer mark used by the sidebar, at the sizes Windows needs.
 Add-Type -AssemblyName System.Drawing
-$icon = Join-Path $out "AgentDeck.ico"
+$icon = Join-Path $out "AgentProducer.ico"
 $frames = @()
 foreach ($size in 16,24,32,48,64,128,256) {
     $bmp = [Drawing.Bitmap]::new($size,$size)

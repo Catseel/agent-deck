@@ -2,15 +2,15 @@
 $script = Join-Path $PSScriptRoot '..\tools\New-ProjectShortcut.ps1'
 $tmp = Join-Path $PSScriptRoot ('artifacts\links-' + [guid]::NewGuid().ToString('N'))
 $folder = [IO.Directory]::CreateDirectory("$tmp\项目 示例").FullName
-$app = "$tmp\AgentDeck.exe"
+$app = "$tmp\AgentProducer.exe"
 $native = "$folder\项目控制台.exe"
 # Empty placeholders for WScript.Shell metadata tests. No application is executed.
 [IO.File]::WriteAllBytes($app, [byte[]]@())
 [IO.File]::WriteAllBytes($native, [byte[]]@())
 $config = @{Project=$folder; Name='入口示例'; Exe=$app}
 $shell = New-Object -ComObject WScript.Shell
-$primary = "$tmp\shortcuts\Agent Deck - 入口示例.lnk"
-$other = "$tmp\shortcuts\通用版\Agent Deck - 入口示例.lnk"
+$primary = "$tmp\shortcuts\Agent Producer - 入口示例.lnk"
+$other = "$tmp\shortcuts\通用版\Agent Producer - 入口示例.lnk"
 $expected = '--project "' + $folder + '" --name "入口示例"'
 function Assert-Shortcut([string]$Path, [string]$Target, [string]$Parameters) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing $Path" }
