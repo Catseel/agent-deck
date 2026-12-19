@@ -36,6 +36,7 @@ const paths = {
   edit:'M16 4l4 4-12 12H4v-4zM13 7l4 4', copy:'M9 9h12v12H9zM15 5V3H3v12h2',
   folder:'M3 6q0-2 2-2h5l3 3h8v13H3z', bell:'M5 18h14l-2-5V9a5 5 0 0 0-10 0v4zM11 21h2',
   flow:'M3 9h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 12h3M15 6h-3v12h3',
+  plugins:'M4 4h5a3 3 0 1 1 6 0h5v5a3 3 0 1 1 0 6v5h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6z',
   time:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2',
   monitor:'M2 4h20v13H2zM8 21h8M12 17v4'
 }
@@ -293,12 +294,14 @@ function render() {
   const opened = [...document.querySelectorAll('main details[open]')].map(el=>el.id)
   const scroll = document.querySelector('.feed')?.scrollTop
   const sideScroll = document.querySelector('.people')?.scrollTop
+  const navScroll = document.querySelector('#sidebar nav')?.scrollTop
   const btn = view==='usage' ? button('nav:settings','用量限制','settings') : view==='team' ? button('new','新建子 Agent','plus','primary',busy) :
     state.managing ? button('wait','正在整理工作树','refresh','',true) : busy ? button('stop',state.setup.status==='running'?(state.setup.automatic?'停止安装':'停止初始化'):'停止任务','stop','danger') : button('task','新建任务','plus','primary')
   const focused=document.activeElement?.dataset?.do
   $('sidebar').innerHTML=sidebar()
+  if(navScroll) document.querySelector('#sidebar nav').scrollTop=navScroll
   if(view==='plugin') return renderPlugin(activePlugin)
-  $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
+  $('main').innerHTML=view==='plugins'?pluginCenter():`<header><div><h1>${pages[view]}</h1><small>${{
     dashboard:(state.project?'查看团队分工、实时进度和用量':'选择本地项目，开始团队协作')+(state.performance.low?' · 节省内存':''),team:'编辑每位成员的模型、规则和预算',
     models:'管理服务连接、API 密钥和默认模型',history:'管理草稿、跟踪执行进度，查看最近 30 次任务的交付结果',usage:state.pinned?'该项目窗口的任务、初始化和模型连接测试':'统计当前窗口用量，也可汇总各项目窗口',settings:'管理本机连接、并发限制和团队配置'
   }[view]}</small></div><div class="row actions">
@@ -489,9 +492,15 @@ document.addEventListener('click', async e=>{
     }
     case 'import': $('file').click(); break
     case 'skill-import': $('skill-file').click(); break
-    case 'plugin-import': $('plugin-file').click(); break
+    case 'plugin-import':
+      if(pluginPending.size) return info('请等待插件操作结束')
+      $('plugin-file').click(); break
     case 'plugin-open': await openPlugin(id); break
-    case 'plugin-toggle': await api('plugin-toggle',{id}); await sync(true); break
+    case 'plugin-toggle':
+      if(pluginPending.has(id)) return info('请等待插件操作结束')
+      await api('plugin-toggle',{id}); await sync(true); break
+    case 'plugin-subscribe': case 'plugin-auto': case 'plugin-refresh':
+    case 'plugin-upgrade': case 'plugin-rollback': await managePlugin(cmd,id); break
     case 'skill-toggle': await api('skill-toggle'); await sync(true); break
   }
 })
@@ -568,11 +577,21 @@ async function sync(force=false) {
   try {
     const fresh=await api('state',{compact:true})
     if(serial!==sequence) return
-    const changed=JSON.stringify(fresh)!==JSON.stringify(state)
+    const prior=JSON.stringify(state)
+    const changed=JSON.stringify(fresh)!==prior
     const restored=offline
     offline=false
+    // A background check must not recreate unsaved settings or interrupt a plugin.
+    const updatesOnly=changed&&!force&&!restored&&state?.pinned&&view!=='plugins'&&
+      JSON.stringify(fresh.plugins)!==JSON.stringify(state.plugins)&&
+      fresh.plugins?.length===state.plugins?.length&&fresh.plugins?.every((p,i)=>
+        p.id===state.plugins[i].id&&p.enabled===state.plugins[i].enabled&&p.fingerprint===state.plugins[i].fingerprint)&&
+      JSON.stringify({...fresh,plugins:state.plugins})===prior
     state=fresh
-    if(force || changed || restored) render()
+    if(updatesOnly){
+      const center=document.querySelector('#sidebar [data-do="nav:plugins"]')
+      if(center) center.innerHTML=icon('plugins',16)+'插件中心'+pluginCount()
+    }else if(force || changed || restored) render()
     else if(fresh.current?.status==='running') {
       const value=elapsed(fresh.current)
       document.querySelectorAll('main time[data-running]').forEach(el=>{ if(el.textContent!==value) el.textContent=value })
@@ -584,7 +603,7 @@ async function sync(force=false) {
     info('暂时无法同步 · '+e.message)
   } finally {
     if(serial===sequence) {
-      const active=state?.busy||state?.env.checking||state?.scanning
+      const active=state?.busy||state?.env.checking||state?.scanning||state?.plugins?.some(p=>p.checking)
       const low=state?.performance.low
       if(!(low && document.hidden)) timer=setTimeout(sync,low?(active?1800:8000):(active?900:3500))
     }

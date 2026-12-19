@@ -2,10 +2,158 @@
 const pluginCaps={storage:'本项目独立资料',tasks:'派工与审核结果',board:'本仓库的 Issue 与 PR',checks:'项目检查脚本',attachments:'本插件附件',copy:'复制到剪贴板'}
 const pluginScope={load:'storage',save:'storage',task:'tasks',runs:'tasks',board:'board',check:'checks',attach:'attachments',download:'attachments',extract:'attachments',copy:'copy'}
 let activePlugin=null
+// Update controls run only in the pinned host, outside the plugin document.
+const pluginPending=new Map()
+function pluginCount(){
+  const total=state.plugins.filter(p=>p.available&&!p.updateError).length
+  return total?`<span class="update-count" aria-label="${total} 个插件可升级">${total}</span>`:''
+}
+function pluginVersion(p){
+  const label=/^[a-f0-9]{10}$/.test(p.release)?'构建 '+p.release:'v'+p.release
+  return `<code title="${esc(p.fingerprint)}">${esc(label)}</code>`
+}
+function pluginAdded(p,next){
+  return next.capabilities.filter(c=>!p.capabilities.includes(c)).map(c=>pluginCaps[c])
+}
+function pluginDate(value){
+  const d=new Date(value)
+  if(!value||Number.isNaN(d.getTime())) return '尚未检查'
+  return '上次检查 '+d.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+}
+function pluginCard(p){
+  const pending=pluginPending.get(p.id), checking=p.checking||pending==='plugin-refresh'
+  const disabled=!!pending||checking, locked=disabled||state.busy
+  const available=!p.updateError&&p.available
+  const added=available?pluginAdded(p,available):[]
+  const action=(cmd,label,symbol,cls='',blocked=locked)=>button('plugin-'+cmd+':'+p.id,label,symbol,cls,blocked)
+  const source=p.source?`
+    <div class="plugin-feed">
+      <div class="grow">
+        <div class="feed-title">${icon('git',16)}<strong>${esc(p.source)}</strong><code>main</code></div>
+        <small aria-live="polite">${checking?'正在检查更新…':pluginDate(p.checkedAt)}${!checking&&p.checkedAt&&!p.updateError&&!available?' · 已是最新版本':''}</small>
+      </div>
+      <div class="plugin-controls">
+        <button type="button" data-do="plugin-auto:${p.id}" class="plugin-auto" role="switch" aria-checked="${!!p.autoCheck}" ${disabled?'disabled':''}>
+          <i aria-hidden="true"></i>自动检查</button>
+        ${action('refresh',checking?'检查中…':'检查更新','refresh',checking?'checking':'',disabled)}
+      </div>
+    </div>
+    ${p.updateError&&!checking?`<div class="plugin-error" role="status"><span>${esc(p.updateError)}</span>${action('subscribe','重新绑定',null,'quiet',disabled)}</div>`:''}`:`
+    <div class="plugin-feed">
+      <div class="grow"><strong>本地安装</strong><small>${esc(p.updateError||'绑定项目的 GitHub 仓库后可自动检查更新。')}</small></div>
+      ${action('subscribe',pending?'正在连接…':'绑定更新源','git','',disabled)}
+    </div>`
+  return `<section class="panel plugin-card" id="plugin-card-${p.id}">
+    <div class="plugin-head">
+      <span class="plugin-icon">${icon('flow',23)}</span>
+      <div class="grow">
+        <h2>${esc(p.name)}<span class="badge ${p.enabled?'done':'off'}"><i></i>${p.enabled?'已启用':'已停用'}</span></h2>
+        <small>${esc(p.id)}</small>
+      </div>
+      <div class="plugin-controls">
+        ${p.enabled?action('open','打开','arrow','',!!pending):''}
+        ${action('toggle',p.enabled?'停用':'启用',null,'quiet')}
+      </div>
+    </div>
+    <p>${esc(p.description)}</p>
+    <div class="plugin-version">
+      <div>当前版本 ${pluginVersion(p)}</div>
+      ${p.previous?`<div>上一版 ${pluginVersion(p.previous)}${action('rollback','回退版本',null,'quiet')}</div>`:''}
+    </div>
+    ${available?`<div class="plugin-offer">
+      <div class="grow">
+        <strong>可升级至 ${pluginVersion(available)}</strong>
+        ${available.name!==p.name?`<small>新版名称　${esc(available.name)}</small>`:''}
+        ${available.description!==p.description?`<small>${esc(available.description)}</small>`:''}
+        <small>${added.length?'新增权限　'+added.join('、'):'升级保留项目资料、附件和启用状态。'}</small>
+      </div>
+      ${action('upgrade',pending==='plugin-upgrade'?'升级中…':added.length?'查看权限并升级':'一键升级','up','primary')}
+    </div>`:''}
+    ${source}
+    <details id="plugin-perms-${p.id}"><summary>插件权限 · ${p.capabilities.length} 项</summary>
+      <small>${p.capabilities.map(c=>pluginCaps[c]).join('、')||'仅展示页面'}</small>
+    </details>
+  </section>`
+}
+function pluginCenter(){
+  const list=state.plugins
+  return `<header><div><h1>插件中心</h1>
+      <small>${esc(projectName())} · 已安装 ${list.length} 个插件</small></div>
+    ${button('plugin-import','导入插件','up','primary',state.busy||pluginPending.size)}
+    <input type="file" accept=".json" id="plugin-file" hidden></header>
+    <div id="plugin-center">
+      ${state.busy?'<p class="alert">AP 正在执行任务，结束后可以升级、回退或切换插件。</p>':''}
+      ${list.length?list.map(pluginCard).join(''):`<section class="panel empty">${icon('flow',34)}
+        <h2>还没有安装项目插件</h2><p>导入可信的 .applugin.json 文件，即可在侧栏打开项目工具。</p></section>`}
+      ${list.length?'<small>项目窗口打开时，AP 每 6 小时自动检查一次，停用插件会暂停自动检查。升级由你确认，回退只切换插件版本。</small>':''}
+    </div>`
+}
+function confirmPlugin(title,body,label,onConfirm){
+  modal(title,body,submit(label),'plugin-confirm')
+  const form=$('plugin-confirm')
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    dialog.close()
+    await onConfirm()
+  }
+}
+async function managePlugin(cmd,id){
+  const p=state.plugins.find(row=>row.id===id)
+  if(!p||!state.pinned||view!=='plugins'||activePlugin||pluginPending.has(id)) return
+  const commit=async(data,message)=>{
+    if(view!=='plugins'||activePlugin||pluginPending.has(id)) return
+    pluginPending.set(id,cmd)
+    render()
+    try{
+      await api(cmd,{id,...data})
+      if(cmd==='plugin-subscribe'||(cmd==='plugin-auto'&&data.enabled)){
+        pluginPending.set(id,'plugin-refresh')
+        await sync(view==='plugins')
+        await api('plugin-refresh',{id})
+      }
+    }finally{
+      pluginPending.delete(id)
+      await sync(view==='plugins')
+    }
+    if(message&&view==='plugins'&&!dialog.open) info(message)
+  }
+  if(cmd==='plugin-refresh') return commit({})
+  if(cmd==='plugin-auto') return commit({enabled:!p.autoCheck})
+  if(cmd==='plugin-subscribe'){
+    pluginPending.set(id,cmd)
+    render()
+    let source
+    try{({source}=await api('plugin-origin',{id}))}
+    finally{
+      pluginPending.delete(id)
+      if(view==='plugins') render()
+    }
+    if(view!=='plugins'||dialog.open) return
+    confirmPlugin('绑定更新源',`<p>将「${esc(p.name)}」绑定到当前项目的 GitHub 仓库，并开启自动检查。</p>
+      <div class="plugin-source"><strong>${esc(source)} · main</strong><small>ap-plugin/${esc(id)}.applugin.json</small></div>
+      <p>请确认你信任该来源。AP 通过本机 GitHub CLI 检查插件包，升级前会提示新增权限。</p>`,
+      '绑定并检查',()=>commit({source}))
+    return
+  }
+  const rollback=cmd==='plugin-rollback'
+  const target=rollback?p.previous:p.available
+  if(!target||(!rollback&&p.updateError)) throw Error('版本信息已变化，请重新检查更新')
+  const added=pluginAdded(p,target)
+  const change=()=>commit({current:p.fingerprint,fingerprint:target.fingerprint,approve:!!added.length},
+    (rollback?'已回退至 ':'已升级至 ')+target.release)
+  if(!rollback&&!added.length) return change()
+  confirmPlugin(rollback?'回退插件版本':'确认新增权限',`
+    <p><strong>${esc(p.name)}</strong>　${pluginVersion(p)} → ${pluginVersion(target)}</p>
+    ${rollback?'<p>这会切换到上一个插件版本。业务资料和附件不会回退，请确认旧版可以读取当前数据。</p>':''}
+    ${added.length?`<p class="alert">此版本将获得以下新增权限<br>${added.join('、')}</p>`:''}`,
+    rollback?'确认回退':'授权并升级',change)
+}
+
 function pluginPanel() {
   if(!state.pinned) return ''
   return `<section class="panel box" id="plugins"><div class="row"><h2>${icon('flow')}项目插件</h2>
-  ${button('plugin-import','导入插件','up','',state.busy)}<input type="file" accept=".json" id="plugin-file" hidden></div>
+  <div class="plugin-controls">${button('nav:plugins','插件中心','plugins')}${button('plugin-import','导入插件','up','',state.busy)}</div>
+  <input type="file" accept=".json" id="plugin-file" hidden></div>
   <small>插件提供项目工具和业务流程。仅导入可信的 .applugin.json 文件。停用保留当前项目资料。</small>
   ${state.plugins.map(p=>`<div class="plugin-row"><div><strong>${esc(p.name)}</strong> · ${p.enabled?'已启用':'已停用'}
     <small>${esc(p.description)}</small><small>${p.capabilities.map(c=>pluginCaps[c]).join(' · ')}</small></div>
@@ -14,7 +162,8 @@ function pluginPanel() {
 }
 function pluginNav(){
   if(!state.pinned) return ''
-  return state.plugins.filter(p=>p.enabled).map(p=>button('plugin-open:'+p.id,esc(p.name),'flow',
+  const center=button('nav:plugins','插件中心'+pluginCount(),'plugins',view==='plugins'?'chosen':'')
+  return center+state.plugins.filter(p=>p.enabled).map(p=>button('plugin-open:'+p.id,esc(p.name),'flow',
     'plugin-tab'+(activePlugin?.id===p.id&&view==='plugin'?' chosen':''))).join('')
 }
 async function importPlugin(file){
@@ -22,7 +171,7 @@ async function importPlugin(file){
   const payload={package:await file.text()}
   const p=await api('plugin-preview',payload)
   const prior=state.plugins.find(i=>i.id===p.id)
-  modal('导入项目插件',`<p><strong>${esc(p.name)}</strong> · ${esc(p.id)}</p><p>${esc(p.description)}</p>
+  modal('导入项目插件',`<p><strong>${esc(p.name)}</strong> · ${esc(p.id)}　${pluginVersion(p)}</p><p>${esc(p.description)}</p>
     <p>将授权的功能</p><ul>${p.capabilities.map(c=>'<li>'+pluginCaps[c]+'</li>').join('')||'<li>仅展示页面</li>'}</ul>
     <small>插件在隔离页面中运行。派工、运行脚本、读取远端看板和复制时将再次确认。请核对来源。</small>
     ${prior?`<p class="alert">会替换「${esc(prior.name)}」并允许新版访问该插件的现有资料和任务。</p>`:''}`,
@@ -41,9 +190,10 @@ function releasePlugin(){
   activePlugin=null
 }
 function pluginCurrent(p){
-  return p===activePlugin && view==='plugin' && state.pinned && state.plugins.some(row=>row.id===p.id&&row.enabled)
+  return p===activePlugin && view==='plugin' && state.pinned && state.plugins.some(row=>row.id===p.id&&row.enabled&&row.fingerprint===p.fingerprint)
 }
 async function openPlugin(id){
+  if(pluginPending.has(id)) throw Error('请等待插件操作结束')
   const p=state.plugins.find(a=>a.id===id && a.enabled)
   if(!p) throw Error('请先启用该插件')
   const {session}=await api('plugin-open',{id})
@@ -61,7 +211,7 @@ function renderPlugin(p) {
   }
   $('main').innerHTML=`<section class="plugin-space"><div class="plugin-bar">
     <div><strong>${esc(p.name)}</strong><span id="plugin-progress">${state.busy?'AP 正在执行':'工作区就绪'}</span></div>
-    <div class="row">${button('nav:history','任务记录','history','quiet')}${button('nav:settings','管理插件','settings','quiet')}</div></div>
+    <div class="row">${button('nav:history','任务记录','history','quiet')}${button('nav:plugins','管理插件','settings','quiet')}</div></div>
     <iframe title="${esc(p.name)}" id="plugin-frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></section>`
   const frame=$('plugin-frame')
   frame.dataset.session=p.session
