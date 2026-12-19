@@ -90,7 +90,7 @@ function recent(a) {
 }
 function status(a) {
   if (!a.enabled) return 'off'
-  if (a.role==='initializer') return state.setup.status==='running'?'running':'idle'
+  if (a.role==='initializer') return state.setup.status==='running' && !state.setup.automatic?'running':'idle'
   return state.current?.status==='running' ? (recent(a).at(-1)?.status || 'idle') : 'idle'
 }
 function sidebar() {
@@ -132,7 +132,7 @@ function metrics(run) {
   const members = [...state.team.agents,state.team.initializer].filter(a=>a.enabled).length
   const items = [
     ['team','可用成员',members,'人'],
-    ['pulse','正在执行',state.setup.status==='running'?1:steps.filter(s=>s.status==='running' && s.role!=='verification').length,'个 Agent'],
+    ['pulse','正在执行',state.setup.status==='running' && !state.setup.automatic?1:steps.filter(s=>s.status==='running' && s.role!=='verification').length,'个 Agent'],
     ['token','累计用量',count(state.usage.all.total.tokens),'Tokens'],
     ['time','运行时长',run ? duration(run) : '00:00:00','']
   ]
@@ -263,7 +263,7 @@ function render() {
   const scroll = document.querySelector('.feed')?.scrollTop
   const sideScroll = document.querySelector('.people')?.scrollTop
   const btn = view==='usage' ? button('nav:settings','用量限制','settings') : view==='team' ? button('new','新建子 Agent','plus','primary',busy) :
-    state.managing ? button('wait','正在整理工作树','refresh','',true) : busy ? button('stop',state.setup.status==='running'?'停止初始化':'停止任务','stop','danger') : button('task','新建任务','plus','primary')
+    state.managing ? button('wait','正在整理工作树','refresh','',true) : busy ? button('stop',state.setup.status==='running'?(state.setup.automatic?'停止安装':'停止初始化'):'停止任务','stop','danger') : button('task','新建任务','plus','primary')
   const focused=document.activeElement?.dataset?.do
   $('sidebar').innerHTML=sidebar()
   $('main').innerHTML=`<header><div><h1>${pages[view]}</h1><small>${{
@@ -346,9 +346,10 @@ document.addEventListener('click', async e=>{
     case 'nav':
       dialog.close()
       selected=null
-      view=id
+      view=id==='environment'?'settings':id
       render()
-      window.scrollTo(0,0)
+      if(id==='environment' && state.project) document.querySelector('.scan').scrollIntoView()
+      else window.scrollTo(0,0)
       break
     case 'new': edit(); break
     case 'provider': providerEditor(id); break
@@ -382,6 +383,7 @@ document.addEventListener('click', async e=>{
     case 'verify': await api('scan'); await sync(true); break
     case 'project': projectEditor(); break
     case 'setup-agent': edit(state.team.initializer); break
+    case 'install-environment': confirmInstall(); break
     case 'setup': confirmSetup(); break
     case 'repair': confirmSetup(true); break
     case 'switch': {
@@ -432,7 +434,9 @@ document.addEventListener('click', async e=>{
     case 'repeat': await openSaved(id,false); break
     case 'discard': if(confirm('删除这条任务草稿？')) { await api('discard',{id}); await sync(true) }; break
     case 'stop':
-      if(confirm(state.setup.status==='running'?'停止本次初始化？已下载的工具会保留。':'停止当前任务？已有工作区将保留。')) {await api('stop'); await sync(true)}
+      if(state.setup.automatic && state.setup.status==='running') {
+        if(confirm('停止安装环境？已下载的工具会保留。')) {await api('stop',{repo:state.project,automatic:true}); await sync(true)}
+      } else if(confirm(state.setup.status==='running'?'停止本次初始化？已下载的工具会保留。':'停止当前任务？已有工作区将保留。')) {await api('stop'); await sync(true)}
       break
     case 'path': {
       const r=selected||state.current

@@ -21,6 +21,15 @@
 .project-box button.primary {margin:0}
 .scan-summary {padding:16px 22px 10px}
 .scan-summary strong {font-size:13px;font-weight:500;color:#51597b}
+.install {padding:14px 16px;overflow-wrap:anywhere}
+.scan .install {background:#f6f6fe;border:1px solid #e7e6fa;border-radius:11px;margin:4px 22px 16px}
+.install .row {flex-wrap:wrap;gap:12px}
+.install .grow {flex-basis:240px}
+.install strong,.install .badge {font-size:13px;font-weight:600}
+.install small {margin-top:4px;color:#585e77}
+.install details {margin:10px 0 0}
+.install summary {font-size:13px;cursor:pointer;color:var(--brand)}
+.install details small {font:12px/1.6 Consolas,"Microsoft YaHei UI",monospace}
 .scan-line {display:grid;grid-template-columns:86px minmax(150px,1fr) minmax(0,0.9fr);gap:15px;align-items:center;margin:0 22px;padding:14px 0;border-top:1px solid #f0f2f8;overflow-wrap:anywhere}
 .scan-line strong {font-size:14px;font-weight:600}
 .scan-line div span {font-family:Consolas,monospace;font-size:13px;color:#5e6298}
@@ -96,6 +105,7 @@ header .actions {flex-shrink:0}
   #sidebar .brand {margin-bottom:8px}
   #sidebar nav {display:grid;grid-template-columns:repeat(3,1fr)}
   #sidebar nav button {flex-direction:row;padding:7px 1px}
+  .scan .install {margin-inline:14px}
   .scan-line {grid-template-columns:68px minmax(0,1fr);gap:6px;margin-inline:14px}
   .scan-line .suggest {grid-column:2}
   .project-strip {padding:12px;gap:8px}

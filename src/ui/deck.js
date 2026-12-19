@@ -2,7 +2,14 @@
 let meterScope='all', boardFilter='all'
 const shortDate=t=>new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 const projectName=()=>state.project?.split(/[\\/]/).filter(Boolean).at(-1)
-const issues=()=>state.scan?.items.filter(x=>['warn','missing'].includes(x.status))||[]
+function scanItems() {
+  const items=state.scan?.items||[]
+  if(!state.cacheVerified || state.setup.status!=='ready' || !state.setup.frontend) return items
+  return items.map(x=>x.name==='前端依赖' && x.status==='warn'
+    ? {...x,status:'info',detail:'隔离环境的 pnpm 缓存已就绪。主目录仍有部分项目未发现 node_modules。',action:'工作树会复用缓存。如需直接在主目录运行，请按项目说明安装依赖。'}
+    : x)
+}
+const issues=()=>scanItems().filter(x=>['warn','missing'].includes(x.status))
 function scanSummary() {
   if(!state.project) return '导入后自动检查开发工具和项目依赖'
   if(state.scanning) return '正在检查项目环境…'
@@ -16,8 +23,76 @@ function projectSummary() {
   return `<section class="panel project-strip"><span class="folder-icon">${icon('folder',21)}</span>
     <div class="grow"><strong class="truncate" title="${esc(state.project)}">${esc(projectName()||'添加第一个项目')}</strong>
     <small class="truncate">${esc(scanSummary())}</small></div>
-    ${added?button('nav:settings','环境详情','arrow','quiet'):button('project','选择文件夹','folder','select-folder')}
+    ${added?button('nav:environment','环境详情','arrow','quiet'):button('project','选择文件夹','folder','select-folder')}
     </section>`
+}
+function installReason() {
+  const {scan,project,setup}=state
+  if(typeof setup.automatic!=='boolean') return '请更新 Agent Deck 后再使用一键安装。'
+  if(state.scanning) return '正在扫描项目清单…'
+  if(!project || !scan || state.scanError || scan.path!==project) return '请重新扫描当前项目，再安装环境。'
+  if(!scan.git) return '请导入 Git 仓库根目录，支持 pnpm 和 .NET 10 项目。'
+  if(!scan.manifests.some(f=>/^(frontend\/)?pnpm-lock\.yaml$|\.csproj$|\.slnx?$|^global\.json$/i.test(f)))
+    return '未识别到支持的清单。需要根目录或 frontend 下的 pnpm-lock.yaml，或 .NET 10 项目。'
+  if(state.busy || setup.status==='running') return '请等待当前任务结束后再安装。'
+  return ''
+}
+function installPanel(compact=false) {
+  const s=state.lastInstall||state.setup
+  const active=s.automatic && s.status==='running'
+  const retry=s.automatic && ['failed','stopped'].includes(s.status)
+  const reason=installReason()
+  const labels={running:'正在安装',ready:'安装完成',failed:'安装失败',stale:'需要更新',stopped:'安装已停止'}
+  const status=s.status==='ready'?'done':active?'running':s.status==='failed'?'failed':'blocked'
+  const title=s.automatic && labels[s.status]
+  const tools=title?[s.sdk&&'.NET SDK '+s.sdk,s.node&&'Node '+s.node,s.pnpm&&'pnpm '+s.pnpm].filter(Boolean):[]
+  return `<section class="install${compact?' panel':''}">
+    <div class="row">
+      <div class="grow" role="status">
+        ${title?`<span class="badge ${status}"><i></i>${title}</span>`:'<strong>项目环境</strong>'}
+        ${title && s.detail?`<small>${esc(s.detail)}</small>`:''}
+        ${state.lastInstall?'<small>已保留上次就绪的环境，启动任务时会重新校验。</small>':''}
+        ${tools.length?`<small>${esc(tools.join(' · '))}</small>`:''}
+        ${!active?`<small>${esc(reason||'按项目清单准备 Node.js、pnpm、.NET 10 SDK 和依赖。复用本地缓存，不调用 AI。')}</small>`:''}
+      </div>
+      ${active?button('stop','停止安装','stop','danger'):button('install-environment',retry?'重试安装':'一键下载安装环境',retry?'refresh':'down',title && s.status==='ready'?'':'primary',!!reason)}
+    </div>
+    ${title && s.log?.length?`<details id="install-log"><summary>安装记录</summary>${s.log.map(x=>`<small>${esc(x)}</small>`).join('')}</details>`:''}
+  </section>`
+}
+function confirmInstall() {
+  const repo=state.project
+  const reason=installReason()
+  if(reason) return info(reason)
+  modal('一键下载安装环境',`<p class="repo-name">${esc(repo)}</p>
+    <div class="notice">按清单准备 Node.js、项目指定的 pnpm 与前端依赖、.NET 10 SDK 和 NuGet 包。优先复用缓存，不调用 AI，不修改系统 PATH。</div>
+    <small>使用最新 origin/main，无 origin 时使用本地 main 或 HEAD。依赖在隔离目录准备，不改动主目录的 node_modules。</small>
+    <small>数据目录</small><p class="repo-name">${esc(state.storage?.root||state.home)}</p>
+    ${state.scan.manifests.some(f=>/^(frontend\/)?pnpm-lock\.yaml$/i.test(f))?`
+      <label class="disk-check"><input type="checkbox" name="npmMirror">本次使用国内 npm 镜像</label>
+      <small>默认沿用本机设置。若官方源连接失败，可选 registry.npmmirror.com。含私有包的项目请保持关闭。</small>`:''}
+    <p class="alert">下载和还原会联网，可能执行仓库中的构建代码。请仅对你信任的仓库继续。</p>`,submit('信任并安装'),'install-form')
+  const form=$('install-form')
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    if(form.dataset.submitting) return
+    if(repo!==state.project) return info('当前项目已切换，请关闭后重新确认。')
+    const reason=installReason()
+    if(reason) return info(reason)
+    form.dataset.submitting='true'
+    const submit=form.querySelector('footer .primary')
+    submit.disabled=true
+    try {
+      const data={repo,trusted:true}
+      if(form.elements.npmMirror?.checked) data.npmMirror=true
+      await api('install-environment',data)
+      if(form.isConnected) dialog.close()
+      await sync(true)
+    } finally {
+      delete form.dataset.submitting
+      submit.disabled=false
+    }
+  }
 }
 function scanPanel() {
   if(!state.project) return ''
@@ -25,14 +100,15 @@ function scanPanel() {
   const labels={ok:['done','已找到'],warn:['blocked','需确认'],missing:['failed','缺少'],info:['idle','提示']}
   const order={missing:0,warn:1,ok:2,info:3}
   return `<section class="panel scan">
-    <div class="panelhead"><h2>${icon('pulse')}环境检查</h2>${button('verify','重新扫描','refresh','quiet',state.scanning)}</div>
+    <div class="panelhead"><h2>${icon('pulse')}环境检查</h2>${button('verify','重新扫描','refresh','quiet',state.scanning||state.setup.status==='running')}</div>
     <div class="scan-summary"><strong>${esc(scanSummary())}</strong>${s?`<small>${s.git?'Git 仓库':'普通文件夹'} · ${shortDate(s.checkedAt)}</small>`:''}</div>
-    ${s?[...s.items].sort((a,b)=>order[a.status]-order[b.status]).map(x=>`<div class="scan-line">
+    ${installPanel()}
+    ${s?[...scanItems()].sort((a,b)=>order[a.status]-order[b.status]).map(x=>`<div class="scan-line">
       <span class="badge ${labels[x.status][0]}"><i></i>${labels[x.status][1]}</span>
       <div><strong>${esc(x.name)}</strong> <span>${esc(x.version)}</span><small>${esc(x.detail)}</small></div>
       <small class="suggest">${esc(x.action)}</small></div>`).join(''):''}
     ${s?.manifests.length?`<details id="manifest-list"><summary>查看识别到的清单（${s.manifests.length}）</summary><pre>${esc(s.manifests.join('\n'))}</pre></details>`:''}
-    <div class="note">${icon('monitor',15)}本次检查只读取项目和工具信息，未执行安装、构建或测试。</div></section>`
+    <div class="note">${icon('monitor',15)}重新扫描只读取项目和工具信息，不会自动安装、构建或测试。</div></section>`
 }
 
 function tabs(action,active,options) {

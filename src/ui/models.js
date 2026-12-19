@@ -199,6 +199,13 @@ function setupPanel(compact=false) {
   const agent=team.initializer
   if(compact && (!project || s.status!=='running')) return ''
   if(!project) return `<section class="panel box setup"><div class="row"><h2>${icon('environment')}项目初始化</h2>${button('setup-agent','配置 AI','settings','',busy)}</div><small>导入项目时可使用 ${esc(serviceLabel(agent))} 分析依赖。可以提前设置模型、预算和规则。</small></section>`
+  if(s.automatic) {
+    if(compact) return installPanel(true)
+    return `<section class="panel box setup">
+      <div class="row"><h2>${icon('environment')}高级初始化 · 可选</h2>${button('setup-agent','配置 AI','settings','quiet',busy)}</div>
+      <small>也可以让「${esc(agent.name)}」使用 ${esc(serviceLabel(agent))} 分析依赖，消耗一轮模型额度。</small>
+      ${button('setup','使用 AI 初始化','refresh','',busy||!canRun([agent]))}</section>`
+  }
   const active=s.status==='running'
   const status=s.status==='ready'?'done':active?'running':s.status==='idle'?'queued':'failed'
   const tools=[s.sdk&&'.NET SDK '+s.sdk,s.node&&'Node '+s.node,s.pnpm&&'pnpm '+s.pnpm,
@@ -365,7 +372,7 @@ function newTask(draft=savedDraft, reader='', draftId='', prior=null, adjustment
   const missingReader=reader && reader!=='@lead' && !people.some(a=>a.id===reader)
   modal(prior?'继续修复':draftId?'编辑草稿':reader==='@lead'?'交给主控':'新建任务', `<div class="current-repo"><div class="row"><strong>${icon('folder',16)} 本地项目</strong>${state.pinned||prior?'':button('switch','更换目录',null,'quiet',state.busy)}</div>
     <p class="repo-name">${esc(state.project)}</p><small id="repo-result">正在验证项目目录…</small></div>
-    <div class="launch-status"><small id="launch-scan">${esc(scanSummary())}</small>${button('nav:settings','环境详情','arrow','quiet')}</div>
+    <div class="launch-status"><small id="launch-scan">${esc(scanSummary())}</small>${button('nav:environment','环境详情','arrow','quiet')}</div>
     <input type="hidden" name="repo" value="${esc(state.project)}"><input type="hidden" name="id" value="${esc(draftId)}">
     ${sources.length?`<label>接续来源<select id="task-source"><option value="">独立新任务 · 从项目基线开始</option>
       ${sources.map(r=>`<option value="${esc(r.id)}" ${prior?.id===r.id?'selected':''}>${shortDate(r.started)} · ${r.files?r.files+' 个文件 · ':''}${esc(r.subject||r.task)}</option>`).join('')}

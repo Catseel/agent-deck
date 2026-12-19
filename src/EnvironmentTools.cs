@@ -15,17 +15,19 @@ namespace AgentDeck
     sealed class EnvironmentTools
     {
         readonly SetupState s;
-        readonly string root;
+        readonly string root, project;
+        string node;
         readonly Action<string> log;
         readonly CancellationToken token;
         readonly string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string shared { get { return Storage.Current == null ? local : Storage.Current.Root; } }
         readonly Dictionary<string,string> variables = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
 
-        public EnvironmentTools(SetupState state, string directory, Action<string> progress, CancellationToken cancel)
+        public EnvironmentTools(SetupState state, string directory, Action<string> progress, CancellationToken cancel, string projectRoot = null)
         {
             s = state;
             root = directory;
+            project = projectRoot;
             log = progress;
             token = cancel;
         }
@@ -52,7 +54,7 @@ namespace AgentDeck
             }
         }
 
-        internal static bool CacheIntact(SetupState state, string source, string local)
+        internal static bool CacheIntact(SetupState state, string source, string local, string projectRoot = null)
         {
             if (state.projects.Length != 0 && state.sdk == null) return false;
             if (state.sdk != null)
@@ -69,12 +71,8 @@ namespace AgentDeck
             if (state.frontend == null) return state.bin == null && state.cli == null;
             if ((state.frontend != "." && state.frontend != "frontend") ||
                 !Regex.IsMatch(state.pnpm ?? "", @"\A\d+\.\d+\.\d+\z")) return false;
-            var roots = new[] { Path.Combine(local, "AgentDeckTools", "pnpm", state.pnpm),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pnpm", ".tools", "pnpm", state.pnpm),
-                Path.Combine(local, "pnpm", ".tools", "pnpm", state.pnpm),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") };
-            return roots.Any(r => String.Equals(state.cli, Path.Combine(r, @"node_modules\pnpm\bin\pnpm.cjs"), StringComparison.OrdinalIgnoreCase))
-                && File.Exists(state.cli) && Path.GetFullPath(state.bin).StartsWith(source + "\\", StringComparison.OrdinalIgnoreCase)
+            return ProjectScan.PnpmCandidates(state.pnpm, local, projectRoot).Contains(state.cli, StringComparer.OrdinalIgnoreCase)
+                && !String.IsNullOrEmpty(state.bin) && Path.GetFullPath(state.bin).StartsWith(source + "\\", StringComparison.OrdinalIgnoreCase)
                 && File.Exists(Path.Combine(state.bin, "pnpm.cmd")) && (state.storeOnly ? Directory.Exists(Path.Combine(local, "pnpm", "store")) :
                     Directory.Exists(state.modules) && state.commands.All(x => File.Exists(Path.Combine(state.modules, ".bin", x + ".cmd"))));
         }
@@ -128,6 +126,11 @@ namespace AgentDeck
             {
                 path.Add(s.bin);
                 variables["npm_config_manage_package_manager_versions"] = "false";
+            }
+            if (node != null)
+            {
+                path.Add(Path.GetDirectoryName(node));
+                variables["AGENTDECK_NODE"] = node;
             }
             path.Add(Environment.GetEnvironmentVariable("PATH"));
             variables["PATH"] = String.Join(";", path);
@@ -234,24 +237,50 @@ namespace AgentDeck
             s.packages = packages.ToArray();
         }
 
+        bool Matches(string exe, string version, params string[] args)
+        {
+            try { return Run(root, exe, args) == version; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        string SelectNode(string requirement)
+        {
+            foreach (var candidate in ProjectScan.NodeCandidates(shared, project))
+            {
+                string version;
+                try { version = Run(root, candidate, "--version"); }
+                catch (InvalidOperationException) { continue; }
+                catch (System.ComponentModel.Win32Exception) { continue; }
+                if (!Regex.IsMatch(version, @"^v\d+\.\d+\.\d+$") ||
+                    ProjectScan.MatchesNode(version.Substring(1), requirement) == false) continue;
+                s.node = version;
+                return candidate;
+            }
+            Json.Require(ProjectScan.MatchesNode(PortableNode.Version, requirement) != false,
+                "本机和可下载的 Node.js 版本均不满足项目要求 " + requirement);
+            var installed = PortableNode.Ensure(shared, token, log);
+            s.node = "v" + PortableNode.Version;
+            Json.Require(Matches(installed, s.node, "--version"), "Node.js 安装后版本校验失败");
+            return installed;
+        }
+
         string Pnpm(string version)
         {
-            string relative = @"node_modules\pnpm\bin\pnpm.cjs";
-            string tools = Path.Combine(shared, "AgentDeckTools", "pnpm", version);
-            foreach (var prefix in new[] { tools, Path.Combine(local, "pnpm", ".tools", "pnpm", version),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm") })
-            {
-                var path = Path.Combine(prefix, relative);
-                if (File.Exists(path) && Run(root, Processes.Find("node.exe"), path, "--version") == version) return path;
-            }
+            foreach (var path in ProjectScan.PnpmCandidates(version, shared, project))
+                if (Matches(node, version, path, "--version")) return path;
+
+            var tools = Path.Combine(shared, "AgentDeckTools", "pnpm", version);
+            var installer = node;
+            const string npmCli = @"node_modules\npm\bin\npm-cli.js";
+            if (!File.Exists(Path.Combine(Path.GetDirectoryName(installer), npmCli)))
+                installer = PortableNode.Ensure(shared, token, log);
+            var npm = Path.Combine(Path.GetDirectoryName(installer), npmCli);
             log("从 npm 获取项目指定的 pnpm " + version);
             Directory.CreateDirectory(tools);
-            string node = Processes.Find("node.exe");
-            var npm = Path.Combine(Path.GetDirectoryName(node), @"node_modules\npm\bin\npm-cli.js");
-            Json.Require(File.Exists(npm), "未找到 npm，请先安装带有 npm 的 Node.js");
-            Run(root, node, npm, "install", "--prefix", tools, "--no-fund", "--no-audit", "--ignore-scripts", "--prefer-offline", "pnpm@" + version);
-            var result = Path.Combine(tools, relative);
-            Json.Require(Run(root, node, result, "--version") == version, "pnpm 版本校验失败");
+            Run(root, installer, npm, "install", "--prefix", tools, "--no-fund", "--no-audit", "--ignore-scripts", "--prefer-offline", "pnpm@" + version);
+            var result = Path.Combine(tools, @"node_modules\pnpm\bin\pnpm.cjs");
+            Json.Require(Matches(node, version, result, "--version"), "pnpm 版本校验失败，请核对 Node.js 与 pnpm 的兼容性");
             return result;
         }
 
@@ -268,11 +297,8 @@ namespace AgentDeck
             var match = Regex.Match(pkg.Str("packageManager"), @"\Apnpm@(\d+\.\d+\.\d+)(?:\+sha\d+\.[a-fA-F0-9]+)?\z");
             Json.Require(match.Success, "请在 package.json 的 packageManager 固定 pnpm 版本");
             s.pnpm = match.Groups[1].Value;
-            string node = Processes.Find("node.exe");
-            s.node = Run(root, node, "--version");
-            var minimum = Regex.Match(pkg.Child("engines").Str("node"), @"^\s*>=\s*(\d+\.\d+\.\d+)");
-            if (minimum.Success) Json.Require(new Version(s.node.TrimStart('v')) >= new Version(minimum.Groups[1].Value),
-                "Node.js 版本过低，请安装 " + minimum.Groups[1].Value + " 或更高版本");
+            log("检查 Node.js 和项目指定的 pnpm " + s.pnpm);
+            node = SelectNode(pkg.Child("engines").Str("node"));
             var slot = Path.Combine(root, "p-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             s.bin = Path.Combine(slot, "bin");
             Directory.CreateDirectory(s.bin);
@@ -280,7 +306,7 @@ namespace AgentDeck
             var cli = Pnpm(s.pnpm);
             Launcher(s.bin);
             s.cli = cli;
-            log("复用本机缓存 · Node " + s.node + " · pnpm " + s.pnpm);
+            log("版本已验证 · Node " + s.node + " · pnpm " + s.pnpm);
             var dep = Path.Combine(slot, "deps");
             Directory.CreateDirectory(dep);
             foreach (var name in new[] { "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml" })
@@ -317,7 +343,7 @@ namespace AgentDeck
                 }
             s.commands = tools.ToArray();
             VerifyTools(dep, node);
-            log("已准备前端依赖 " + String.Join("、", s.commands));
+            log(s.commands.Length == 0 ? "已准备前端依赖" : "已准备前端依赖 " + String.Join("、", s.commands));
         }
 
         string[] InstallArgs(string cli)
@@ -339,6 +365,13 @@ namespace AgentDeck
         // In particular git worktree remove can descend into Windows junctions.
         public Dictionary<string,string> Attach(string path, bool check, bool preparing = false)
         {
+            if (s.frontend != null)
+            {
+                node = ProjectScan.NodeCandidates(shared, project).FirstOrDefault(x => Matches(x, s.node, "--version"));
+                Json.Require(node != null, "已配置的 Node.js 不可用，请重新安装环境");
+                Json.Require(ProjectScan.PnpmCandidates(s.pnpm, shared, project).Contains(s.cli, StringComparer.OrdinalIgnoreCase),
+                    "已配置的 pnpm 不可用，请重新安装环境");
+            }
             Variables();
             if (s.sdk != null)
             {
@@ -351,11 +384,10 @@ namespace AgentDeck
             if (s.frontend != null)
             {
                 variables["AGENTDECK_PNPM"] = s.cli;
-                string node = Processes.Find("node.exe");
                 Json.Require(File.Exists(s.cli) && File.Exists(Path.Combine(s.bin, "pnpm.cmd")) && (s.storeOnly ? Directory.Exists(Path.Combine(shared, "pnpm", "store")) :
                     Directory.Exists(s.modules) && s.commands.All(x => File.Exists(Path.Combine(s.modules, ".bin", x + ".cmd")))),
                     "pnpm 或前端依赖缺失，请重新初始化");
-                if (check) Json.Require(Run(root, node, "--version") == s.node && Run(root, node, s.cli, "--version") == s.pnpm,
+                if (check) Json.Require(Run(root, node, s.cli, "--version") == s.pnpm,
                     "Node 或 pnpm 版本已变化，请重新初始化");
                 if (preparing) return variables;
                 Json.Require(s.frontend == "." || s.frontend == "frontend", "前端位置无效");
@@ -372,9 +404,18 @@ namespace AgentDeck
             return variables;
         }
 
-        public void Prepare(string source)
+        public void Prepare(string source, bool npmMirror = false)
         {
-            if (s.frontend != null) Frontend(source);
+            if (s.frontend != null)
+            {
+                if (npmMirror)
+                {
+                    log("本次前端安装使用 registry.npmmirror.com，系统配置不变");
+                    variables["npm_config_registry"] = "https://registry.npmmirror.com/";
+                }
+                try { Frontend(source); }
+                finally { variables.Remove("npm_config_registry"); }
+            }
             if (s.projects.Length != 0) Restore(source);
             log("验证隔离工作区、工具版本与依赖");
             Attach(source, true, true);

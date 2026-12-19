@@ -9,7 +9,7 @@
 1. **准备运行环境**　使用 Windows 10/11 x64。已安装 [.NET Framework 4.8 或更新的 4.x 运行时](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48) 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) 的电脑可直接使用。离线安装 WebView2 时选择 Evergreen Standalone Installer 的 x64 版。
 2. **解压**　将 `AgentDeck-win-x64.zip` 全部解压到可写的固定目录，例如 `D:\Apps\Agent Deck`。目录中应有 `AgentDeck.exe`、`README.md` 和 `tools\New-ProjectShortcut.ps1`。不要从压缩包的预览窗口启动。若只拿到桌面 EXE，也能单独运行。
 3. **打开**　双击 `AgentDeck.exe`，看到「总览」和左侧团队列表即表示窗口加载成功。首次运行会在 `%LOCALAPPDATA%\AgentDeckStudio` 创建数据目录。应用没有安装向导，也不需要新建 GitHub 仓库。
-4. **启用开发任务**　安装 [Git for Windows](https://git-scm.com/install/windows) 和 [Codex CLI](https://developers.openai.com/codex/cli/)，按 [Windows 沙箱说明](https://developers.openai.com/codex/windows/) 配置。使用 Codex 账号时运行 `codex login`。即使使用本地模型，任务仍通过 Codex CLI 执行工具调用和沙箱操作。目标项目所需的 Node.js、Python 等依赖按扫描结果另行安装。
+4. **启用开发任务**　安装 [Git for Windows](https://git-scm.com/install/windows) 和 [Codex CLI](https://developers.openai.com/codex/cli/)，按 [Windows 沙箱说明](https://developers.openai.com/codex/windows/) 配置。使用 Codex 账号时运行 `codex login`。即使使用本地模型，任务仍通过 Codex CLI 执行工具调用和沙箱操作。导入后可以一键准备 pnpm 和 .NET 10 项目环境。Python 等其他工具按扫描提示准备。
 5. **验收**　重启 Agent Deck，在「配置与迁移 → 本机环境」点「重新检查」。选择可信的项目根目录，确认扫描结果，再尝试单成员只读任务，例如“列出这个仓库的测试命令，不要执行”。只查看界面和自动扫描不会发起模型请求。测试连接和实际任务可能产生用量。
 
 可在新的 PowerShell 窗口检查命令和压缩包校验值。若发布者提供了 SHA256，请对照完整值。桌面 EXE 尚未签名。
@@ -149,6 +149,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\AgentDeck-win-x64.zip
 桌面运行需要 Windows x64、.NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。EXE 自带界面与 WebView2 SDK 组件。执行任务需要 Git for Windows、可用的 Codex CLI 和 Windows 沙箱。使用需要登录的 Codex 服务时，在终端完成 `codex login`，点「配置与迁移 → 本机环境 → 重新检查」。
 
 **自动检查**只读本地目录、清单、工具路径和版本信息。识别 Node.js、npm、pnpm、Yarn、Bun、.NET、Python、Java、Go、Rust、小程序、Docker 等项目。结果包括工具缺失、版本提示和依赖建议。不会运行项目脚本、下载软件或调用模型。复杂版本表达式、共享依赖和实际可构建性需结合项目测试确认。扫描到达深度、文件数或读取量上限时会提示。
+
+**一键下载安装环境**　从「总览 → 环境详情」或「配置与迁移 → 环境检查」进入。先核对项目、Git 基线和数据目录，确认信任仓库后点「信任并安装」。此操作不使用模型，也不需要配置 API Key。安装会获取 Git 基线，可能联网下载软件、还原 NuGet 依赖或运行项目构建代码。过程中可停止，完成后会重新扫描。
+
+- 对于根目录或 `frontend` 下有 `pnpm-lock.yaml` 的项目，在同目录的 `package.json` 中用 `packageManager` 指定完整版本，例如 `pnpm@10.34.5`。扫描会检查进程、用户与系统 PATH、PNPM_HOME、npm 全局安装、Corepack、pnpm 多版本缓存和 Agent Deck 工具目录。仅有命令入口时会提示核对版本。安装时会实际验证 Node.js 和 pnpm 版本。
+- 尽量复用本机工具和离线缓存。缺少合适的 Node.js 时使用便携版本，优先从 nodejs.org 下载，官网网络故障时尝试 cdn.npmmirror.com，并校验固定的官方 SHA-256。缺少指定 pnpm 时通过 npm 下载。若官方源连接失败，可在确认框勾选「本次使用国内 npm 镜像」后重试。此选项仅对本次前端安装设置 registry.npmmirror.com，不会修改全局设置。含私有包的项目请沿用自己的源。还原前端依赖使用冻结锁文件，禁用安装脚本与 pnpmfile。
+- 支持 .NET 10 的 C# 项目，缺少 SDK 时下载并校验微软提供的 SHA-512。对于匹配内置 critical 测试入口的项目，优先准备四个测试工程。安装只准备环境，测试结果以任务验收报告为准。
+- 工具和包存入数据目录，系统 PATH 保持原样。工作树独立创建依赖目录，主项目里的未提交修改和已有 node_modules 保持原样。需要 Git、私有源凭据或额外工具时，请按提示处理后重试。
 
 **高级初始化**是独立操作，仅在受信任的项目上使用。支持 .NET 10 和有锁文件的 pnpm 项目。它会调用初始化成员、准备工具和缓存，可能联网下载并运行依赖还原逻辑。常规任务不要求先做高级初始化。
 

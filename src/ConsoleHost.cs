@@ -81,7 +81,7 @@ namespace AgentDeck
         string pinned;
         ProjectScan scan;
         string scanError;
-        bool scanning;
+        bool scanning, cacheVerified;
         CancellationTokenSource scanJob;
         CancellationTokenSource stop;
         Team team;
@@ -154,18 +154,28 @@ namespace AgentDeck
             var source = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             scanJob = source;
             var path = project;
+            var profile = setup.State;
             scanning = true;
+            cacheVerified = false;
             scan = null;
             scanError = "";
             Task.Run(() => {
                 ProjectScan result = null;
                 string error = "";
-                try { result = ProjectScan.Inspect(ProjectDirectory.Verify(path, source.Token), source.Token, Storage.Current == null ? null : Storage.Current.Root); }
+                bool verified = false;
+                var root = Storage.Current == null ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : Storage.Current.Root;
+                try { result = ProjectScan.Inspect(ProjectDirectory.Verify(path, source.Token), source.Token, root); }
                 catch (Exception ex) { error = ex.Message; }
+                if (result != null && profile.status == "ready" && profile.frontend != null)
+                {
+                    try { verified = EnvironmentTools.CacheIntact(profile, root, root, path); }
+                    catch (Exception) { /* An unreadable cache must not hide the original dependency warning. */ }
+                }
                 lock (gate)
                 {
                     if (source == scanJob)
                     {
+                        cacheVerified = verified && profile == setup.State;
                         scan = result;
                         scanning = false;
                         scanError = error;
@@ -213,19 +223,29 @@ namespace AgentDeck
             });
         }
 
-        void InitializeProject(bool reuse = false)
+        void InitializeProject(bool reuse = false, bool automatic = false, bool npmMirror = false)
         {
             Json.Require(!Busy, "请等待当前任务结束");
             var a = team.initializer;
-            if (!reuse) RequireRuntime(new[] { a });
-            if (!reuse && a.provider != "codex") LocalProviders.Key(Provider.Find(a.provider), providers.For(a));
-            setup.Begin(reuse);
+            bool useModel = !reuse && !automatic;
+            if (useModel) RequireRuntime(new[] { a });
+            if (useModel && a.provider != "codex") LocalProviders.Key(Provider.Find(a.provider), providers.For(a));
+            setup.Begin(reuse, automatic);
             string id = Guid.NewGuid().ToString("N");
-            setup.Checkpoint = () => { if (!reuse) ledger.Setup(id, project, a, setup.State); };
+            setup.Checkpoint = () => { if (useModel) ledger.Setup(id, project, a, setup.State); };
             stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             job = Task.Run(() => {
-                try { setup.Initialize(team, providers, stop.Token, memory.Low); }
-                finally { lock (gate) { setup.Checkpoint(); stop.Dispose(); stop = null; } }
+                try { setup.Initialize(team, providers, stop.Token, memory.Low, npmMirror); }
+                finally
+                {
+                    lock (gate)
+                    {
+                        setup.Checkpoint();
+                        stop.Dispose();
+                        stop = null;
+                        if (!shutdown.IsCancellationRequested) ScanProject();
+                    }
+                }
             });
         }
 
@@ -457,11 +477,19 @@ namespace AgentDeck
                 lock (gate) initial = project;
                 return Json.Encode(new { repo = ProjectDirectory.Browse(initial) });
             }
-            if (route == "/project" || route == "/verify" || route == "/initialize")
+            if (route == "/project" || route == "/verify" || route == "/initialize" || route == "/install-environment")
             {
                 string requested;
                 var data = Json.Read<Map>(body);
-                lock (gate) requested = route == "/verify" ? project : data.Str("repo");
+                lock (gate)
+                {
+                    requested = route == "/verify" ? project : data.Str("repo");
+                    if (route == "/install-environment")
+                    {
+                        Json.Require(!String.IsNullOrEmpty(project) && requested == project, "默认项目已变更，请重新验证");
+                        Json.Require(Object.Equals(data.Get("trusted"), true), "请先确认信任当前项目，再下载安装环境");
+                    }
+                }
                 var path = ProjectDirectory.Verify(requested, shutdown.Token);
                 lock (gate)
                 {
@@ -482,6 +510,7 @@ namespace AgentDeck
                     {
                         Json.Require(requested == project, "默认项目已变更，请重新验证");
                         if (route == "/initialize") InitializeProject(Object.Equals(data.Get("reuse"), true));
+                        if (route == "/install-environment") InitializeProject(false, true, Object.Equals(data.Get("npmMirror"), true));
                     }
                 }
                 return Json.Encode(new { repo = path });
@@ -520,7 +549,7 @@ namespace AgentDeck
                         var storage = Storage.Current;
                         var compact = memory.Low && current != null && Object.Equals(Json.Read<Map>(body).Get("compact"), true);
                         return Json.Encode(new { team, env, storage = storage == null ? null : new { root = storage.Root, options = storage.Options }, managing, current = compact ? current.ForPolling() : current, warning, setup = setup.State, busy = Busy, home, project, providers = providers.Views(),
-                            pinned = pinned != null, scan, scanning, scanError, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, d.parentId, adjustment = Json.Clip(d.adjustment ?? "", 160), task = Json.Clip(d.task, 160) }),
+                            pinned = pinned != null, scan, scanning, scanError, cacheVerified, lastInstall = setup.LastInstall, drafts = drafts.Select(d => new { d.id, d.repo, d.reader, d.saved, d.parentId, adjustment = Json.Clip(d.adjustment ?? "", 160), task = Json.Clip(d.task, 160) }),
                             performance = memory.Snapshot(team.parallel), usage = ledger.Summary(project), history = records.Select(r => r.Brief) });
                     case "/performance":
                         Json.Require(!Busy, "任务或初始化完成后才能更改内存模式");
@@ -567,7 +596,12 @@ namespace AgentDeck
                         break;
                     case "/retry-publish": RetryPublish(Json.Read<Map>(body).Str("id")); break;
                     case "/start": Start(Json.Read<Map>(body)); break;
-                    case "/stop": if (stop != null) stop.Cancel(); break;
+                    case "/stop":
+                        var cancellation = Json.Read<Map>(body);
+                        if (Object.Equals(cancellation.Get("automatic"), true))
+                            Json.Require(cancellation.Str("repo") == project && setup.Running && setup.State.automatic, "安装已结束或项目已变更");
+                        if (stop != null) stop.Cancel();
+                        break;
                     case "/check": Probe(); break;
                     default: throw new InvalidOperationException("请求地址无效");
                 }

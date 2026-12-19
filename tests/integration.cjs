@@ -393,6 +393,10 @@ async function main() {
     team.initializer.budget=10
     await api('config',team)
     const beforeRepair=(await state()).usage.all.total.tokens
+    for(const data of [{repo},{repo,trusted:'true'},{repo:tmp,trusted:true}])
+      assert.equal((await post('install-environment',data)).ok,false)
+    assert.equal((await post('stop',{repo,automatic:true})).ok,false)
+    assert.equal((await state()).setup.finished,first.finished)
     await api('initialize',{repo,reuse:true})
     await until(async()=>!(await state()).busy)
     assert.equal((await state()).setup.status,'ready')
@@ -417,7 +421,16 @@ async function main() {
     await until(async()=>!(await state()).busy)
     assert.match((await state()).setup.detail,/未知/)
     assert.equal(git(repo,'status','--porcelain'),'M base.txt')
-    console.log('PASS restart, reuse, local repair, budget, manifest invalidation and unsafe plan rejection')
+    await api('install-environment',{repo,trusted:true})
+    await until(async()=>{const s=await state();return !s.busy && !s.scanning})
+    const noModel=await state()
+    assert.equal(noModel.setup.automatic,true)
+    assert.equal(noModel.setup.status,'failed')
+    assert.match(noModel.setup.detail,/net10/)
+    assert.equal(noModel.setup.attempted,false)
+    assert.equal(noModel.setup.tokens,0)
+    assert.equal(noModel.scan.path,repo)
+    console.log('PASS restart, reuse, local repair, budget, manifest invalidation, install guards and no-model rescan')
     total=(await state()).usage.all.total.tokens
   })
   const usageDir=path.join(home,'usage')

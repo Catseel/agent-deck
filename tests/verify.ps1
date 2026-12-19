@@ -13,7 +13,7 @@ try {
     & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll "/out:$out\codex.exe" tests\FakeCodex.cs
     if ($LASTEXITCODE) { throw 'FakeCodex build failed' }
     $files = (Get-ChildItem -Path 'src\*.cs').FullName
-    foreach ($suite in 'WorkspaceTests', 'IntegratedTestsTests', 'WorkflowTests', 'StorageTests', 'ProfileTests', 'PublicationTests', 'PublishPolicyTests', 'PrCommentTests', 'ReplyStreamTests', 'ProjectConversationsTests', 'MemoryTests') {
+    foreach ($suite in 'WorkspaceTests', 'IntegratedTestsTests', 'WorkflowTests', 'StorageTests', 'ProfileTests', 'PublicationTests', 'PublishPolicyTests', 'PrCommentTests', 'ReplyStreamTests', 'ProjectConversationsTests', 'MemoryTests', 'PortableNodeTests', 'EnvironmentInstallTests') {
         $testFiles = $files
         $testOut = $out
         if ($suite -eq 'ProfileTests') {

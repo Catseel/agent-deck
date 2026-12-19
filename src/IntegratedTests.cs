@@ -58,6 +58,10 @@ namespace AgentDeck
             }
         }
 
+        internal static readonly string[] RestoreProjects = new[] { "UnitTests", "ModuleTests", "FunctionalTests", "DatabaseTests" }
+            .Select(name => "tests/" + (name == "DatabaseTests" ? "database" : "backend") +
+                "/Travis." + name + "/Travis." + name + ".csproj").ToArray();
+
         string Verify()
         {
             string root, cache, feeds;
@@ -75,14 +79,14 @@ namespace AgentDeck
             var summary = Path.Combine(path, Summary);
             CheckReportLocation(summary);
 
-            foreach (string name in new[] { "UnitTests", "ModuleTests", "FunctionalTests", "DatabaseTests" })
+            foreach (string relative in RestoreProjects)
             {
-                progress("离线还原 Travis." + name);
-                var project = Path.Combine(path, "tests", name == "DatabaseTests" ? "database" : "backend",
-                    "Travis." + name, "Travis." + name + ".csproj");
+                var name = Path.GetFileNameWithoutExtension(relative);
+                progress("离线还原 " + name);
+                var project = Path.Combine(path, relative.Replace('/', '\\'));
                 var args = new[] { "restore", project }.Concat(local.SelectMany(f => new[] { "--source", f })).ToArray();
                 Json.Require(Run(Path.Combine(root, "dotnet.exe"), args) == 0,
-                    "离线还原 Travis." + name + " 失败，请检查项目清单与 NuGet 缓存");
+                    "离线还原 " + name + " 失败，请检查项目清单与 NuGet 缓存");
             }
 
             var mini = Path.Combine(path, @"miniapp\tests");
@@ -96,7 +100,9 @@ namespace AgentDeck
                 {
                     progress("运行小程序测试");
                     var counts = new Dictionary<string,int>();
-                    int exit = Run(Processes.Find("node.exe"), new[] { "--test", "--test-reporter=tap" }.Concat(tests).ToArray(), counts);
+                    string node;
+                    if (!env.TryGetValue("AGENTDECK_NODE", out node)) node = Processes.Find("node.exe");
+                    int exit = Run(node, new[] { "--test", "--test-reporter=tap" }.Concat(tests).ToArray(), counts);
                     int pass, fail;
                     if (!counts.TryGetValue("pass", out pass) || !counts.TryGetValue("fail", out fail))
                     {

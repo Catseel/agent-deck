@@ -16,7 +16,7 @@ namespace AgentDeck
         public string sdk, dotnetRoot, nuget, node, pnpm, bin, frontend, modules;
         public long tokens, input, output, cached;
         public bool metered, partial, attempted;
-        public bool offline, planned, storeOnly;
+        public bool offline, planned, storeOnly, automatic;
         public string cli;
         public string[] commands = new string[0];
         public string[] projects = new string[0];
@@ -30,7 +30,8 @@ namespace AgentDeck
     {
         readonly string directory, file, repo;
         readonly object gate;
-        SetupState savedPlan;
+        SetupState savedPlan, previousReady;
+        public SetupState LastInstall { get; private set; }
         public SetupState State { get; private set; }
         public Action Checkpoint;
         public bool Running { get { return State.status == "running"; } }
@@ -84,7 +85,7 @@ namespace AgentDeck
                     var config = Json.Read<Map>(File.ReadAllText(Path.Combine(candidate, "project.json")));
                     if (!String.Equals(config.Str("repo"), repo, StringComparison.OrdinalIgnoreCase)) continue;
                     var shared = Json.Read<SetupState>(File.ReadAllText(record));
-                    if (shared.status != "ready" || !shared.planned || !EnvironmentTools.CacheIntact(shared, source, local)) continue;
+                    if (shared.status != "ready" || !shared.planned || !EnvironmentTools.CacheIntact(shared, source, local, repo)) continue;
                     var token = CancellationToken.None;
                     var refs = Processes.Git(repo, token, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/heads/main");
                     var rev = refs.Contains("refs/remotes/origin/main") ? "refs/remotes/origin/main" :
@@ -113,14 +114,18 @@ namespace AgentDeck
             }
         }
 
-        public void Begin(bool reuse)
+        public void Begin(bool reuse, bool automatic = false)
         {
             Json.Require(!reuse || State.planned || State.status == "ready", "没有已验证的计划，请先初始化");
+            LastInstall = null;
+            previousReady = automatic && State.status == "ready" ? State : null;
             savedPlan = reuse ? State : null;
             Directory.CreateDirectory(directory);
-            State = new SetupState { status = "running" };
+            State = new SetupState { status = "running", automatic = automatic };
             Progress("检查项目基线，准备独立工作区");
-            Json.Save(file, State);
+            // Publish one-click installs only after all checks pass. A cancelled
+            // re-install must not overwrite the last usable profile on disk.
+            if (!automatic) Json.Save(file, State);
         }
 
         void Fail(string reason, string status)
@@ -130,7 +135,7 @@ namespace AgentDeck
                 Progress(reason);
                 State.status = status;
                 State.finished = DateTime.Now.ToString("o");
-                try { Json.Save(file, State); }
+                try { if (!State.automatic || status == "stale") Json.Save(file, State); }
                 catch (IOException) { State.detail += "（无法保存记录）"; }
                 catch (UnauthorizedAccessException) { State.detail += "（无法保存记录）"; }
             }
@@ -156,6 +161,44 @@ namespace AgentDeck
                 pnpm = new { type = "boolean" }, supported = new { type = "boolean" }
             }
         };
+
+        static string Frontend(string[] files)
+        {
+            return files.Contains("frontend/pnpm-lock.yaml") ? "frontend" : files.Contains("pnpm-lock.yaml") ? "." : null;
+        }
+
+        static bool ProjectPath(string name)
+        {
+            return Regex.IsMatch(name, @"\A[\w./ -]+\.csproj\z", RegexOptions.IgnoreCase)
+                && !Path.IsPathRooted(name) && !name.StartsWith("-") && !name.Split('/').Contains("..");
+        }
+
+        // Only use entries from the pinned Git tree, never commands or paths from the UI.
+        void InstallPlan(string path, string[] files)
+        {
+            Progress("按项目清单检查本机工具和依赖缓存，不调用模型");
+            State.frontend = Frontend(files);
+            if (State.frontend != null)
+            {
+                string prefix = State.frontend == "." ? "" : "frontend/";
+                Json.Require(files.Contains(prefix + "package.json"), "pnpm 锁文件所在目录缺少 package.json");
+            }
+            var projects = files.Where(x => x.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (files.Contains("tools/testing/run-tests.ps1") && IntegratedTests.RestoreProjects.All(files.Contains))
+                projects = IntegratedTests.RestoreProjects;
+            Json.Require(projects.Length <= 64, "项目入口超过 64 个，请使用 AI 初始化选择所需入口");
+            Json.Require(projects.All(ProjectPath), "项目路径无效，已停止安装");
+            if (projects.Length > 0)
+            {
+                var targets = projects.Concat(files.Where(f => Path.GetFileName(f).Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase)));
+                Json.Require(targets.Any(f => File.ReadLines(Path.Combine(path, f)).Any(line =>
+                    Regex.IsMatch(line, @"\bnet10\.0\b", RegexOptions.IgnoreCase))), "一键安装支持 .NET 10，未检测到 net10.0 目标框架");
+            }
+            Json.Require(projects.Length != 0 || State.frontend != null, "未找到支持的清单，请确认 Git 基线包含 pnpm-lock.yaml 或 .NET 10 项目");
+            State.projects = projects;
+            State.summary = String.Join(" · ", new[] { State.frontend == null ? null : "pnpm 锁定依赖",
+                projects.Length == 0 ? null : ".NET 10 / NuGet，" + projects.Length + " 个还原入口" }.Where(x => x != null));
+        }
 
         void Plan(string path, string[] files, Team team, LocalProviders providers, CancellationToken token)
         {
@@ -209,18 +252,17 @@ namespace AgentDeck
             Json.Require(selected != null && selected.Count <= 64 && plan.Get("pnpm") is bool, "初始化计划格式无效");
             var projects = files.Where(x => x.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).ToArray();
             var requested = selected.Cast<string>().Distinct().ToArray();
-            Json.Require(requested.All(x => projects.Contains(x) && Regex.IsMatch(x, @"\A[\w./ -]+\.csproj\z", RegexOptions.IgnoreCase)
-                && !x.StartsWith("-") && !x.Split('/').Contains("..")), "初始化计划含未知的 .NET 项目");
+            Json.Require(requested.All(x => projects.Contains(x) && ProjectPath(x)), "初始化计划含未知的 .NET 项目");
             Json.Require(requested.Length > 0 || projects.Length <= 64, "还原入口过多，请调整初始化规则");
             State.projects = requested.Length > 0 ? requested : projects;
-            string frontend = files.Contains("frontend/pnpm-lock.yaml") ? "frontend" : files.Contains("pnpm-lock.yaml") ? "." : null;
+            string frontend = Frontend(files);
             Json.Require(frontend != null || !((bool)plan["pnpm"]), "未找到 pnpm-lock.yaml，无法按锁文件初始化");
             State.frontend = frontend;
             Json.Require(State.projects.Length > 0 || frontend != null || !files.Any(f => f.EndsWith("package.json")),
                 "当前仅支持有 pnpm 锁文件的前端项目");
         }
 
-        public void Initialize(Team team, LocalProviders providers, CancellationToken token, bool lowMemory = false)
+        public void Initialize(Team team, LocalProviders providers, CancellationToken token, bool lowMemory = false, bool npmMirror = false)
         {
             string checkout = Path.Combine(directory, "src-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             string source = null;
@@ -229,6 +271,9 @@ namespace AgentDeck
             try
             {
                 slot = MemorySlot.Enter(lowMemory, token, () => Progress("节省内存 · 正在等待其他窗口完成任务，可随时停止排队"));
+                if (State.automatic)
+                    Json.Require(Directory.Exists(Path.Combine(repo, ".git")) || File.Exists(Path.Combine(repo, ".git")),
+                        "一键安装需要 Git 仓库根目录");
                 var baseline = Workspace.Prepare(repo, checkout + "-snapshot", token, Progress);
                 source = baseline.Repository;
                 State.revision = baseline.Revision;
@@ -236,7 +281,8 @@ namespace AgentDeck
                 State.fingerprint = Fingerprint(source, State.revision, token, out files);
                 Processes.Git(source, token, "worktree", "add", "--detach", checkout, State.revision);
                 created = true;
-                if (savedPlan == null) Plan(checkout, files, team, providers, token);
+                if (State.automatic) InstallPlan(checkout, files);
+                else if (savedPlan == null) Plan(checkout, files, team, providers, token);
                 else
                 {
                     Json.Require(savedPlan.fingerprint == State.fingerprint, "依赖清单已更新，请选择重新分析");
@@ -251,8 +297,8 @@ namespace AgentDeck
                     Progress("复用已验证的计划，本次修复没有调用模型");
                 }
                 State.planned = true;
-                lock (gate) Json.Save(file, State);
-                new EnvironmentTools(State, directory, Progress, token).Prepare(checkout);
+                if (!State.automatic) lock (gate) Json.Save(file, State);
+                new EnvironmentTools(State, directory, Progress, token, repo).Prepare(checkout, State.automatic && npmMirror);
                 token.ThrowIfCancellationRequested();
                 lock (gate)
                 {
@@ -278,9 +324,18 @@ namespace AgentDeck
                         lock (gate)
                         {
                             State.log = State.log.Concat(new[] { "临时目录未能清理 · " + checkout }).ToArray();
-                            try { Json.Save(file, State); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                            try { if (!State.automatic || State.status == "ready") Json.Save(file, State); } catch (IOException) {} catch (UnauthorizedAccessException) {}
                         }
                     }
+                }
+                lock (gate)
+                {
+                    if (previousReady != null && State.status != "ready")
+                    {
+                        LastInstall = State;
+                        State = previousReady;
+                    }
+                    previousReady = null;
                 }
             }
         }
@@ -297,7 +352,7 @@ namespace AgentDeck
                     State.planned = false;
                     throw new InvalidOperationException("依赖清单或测试入口已变化，请重新初始化。");
                 }
-                var tools = new EnvironmentTools(State, directory, null, token);
+                var tools = new EnvironmentTools(State, directory, null, token, repo);
                 var attached = tools.Attach(path, check);
                 if (check && !File.Exists(file))
                 {
