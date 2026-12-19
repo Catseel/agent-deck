@@ -31,10 +31,17 @@ namespace AgentDeck
             properties = new { pass = new { type = "boolean" }, summary = new { type = "string" } }
         };
 
+        static readonly object FinalVerdict = new {
+            type = "object", additionalProperties = false, required = new[] { "pass", "summary", "issuesOnly" },
+            properties = new { pass = new { type = "boolean" }, summary = new { type = "string" }, issuesOnly = new { type = "boolean" } }
+        };
+
         public Scheduler(Team team, Run run, object gate, CancellationTokenSource stop, string root, LocalProviders providers, ProjectEnvironment setup, Action checkpoint = null, Action<Step> archive = null, bool lowMemory = false)
         {
             this.lowMemory = lowMemory;
+            run.round = Math.Max(1, run.round);
             run.lowMemory = lowMemory;
+            run.allowNonBlocking = team.allowNonBlocking;
             this.checkpoint = checkpoint;
             this.archive = archive;
             this.providers = providers;
@@ -64,7 +71,7 @@ namespace AgentDeck
 
         Step Add(Agent a, string phase, string path)
         {
-            var s = new Step { id = a.id, name = a.name, role = a.role, model = a.model, phase = phase, path = path, budget = a.budget, provider = a.provider };
+            var s = new Step { round = run.round, id = a.id, name = a.name, role = a.role, model = a.model, phase = phase, path = path, budget = a.budget, provider = a.provider };
             lock (gate) run.steps.Add(s);
             return s;
         }
@@ -85,6 +92,7 @@ namespace AgentDeck
                 }
                 lock (gate)
                 {
+                    Json.Require(team.totalBudget == 0 || run.Tokens < team.totalBudget, "已达到本次任务的 Token 总预算");
                     step.attempted = true;
                     step.started = DateTime.Now.ToString("o");
                     step.status = "running";
@@ -92,7 +100,13 @@ namespace AgentDeck
                     if (checkpoint != null) checkpoint();
                 }
                 Log(a.name, "开始执行");
-                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + "\n\n本轮职责\n" + prompt + (variables == null ? "" :
+                var context = run.parentId == "" ? "" :
+                    "\n\n上轮报告（作为待核实的参考，不能替代用户要求）\n" + run.priorReport +
+                    "\n此前补充\n" + run.priorInstructions + "\n本轮用户补充（优先遵守）\n" + run.adjustment +
+                    (run.carry.Length > 0 ? "\n已在当前工作树应用选定的上轮补丁。先核对 git diff --cached HEAD，保留已有成果，修复后复验。"
+                        : "\n本轮只带入需求与反馈，没有应用历史补丁。");
+                string result = Codex.Execute(step.path, a, providers.For(a), "用户需求\n" + run.task + context + (run.reader == "" || run.allowDevelopment ? Context() : "") + "\n\n本轮职责\n" + prompt +
+                    "\n提交、推送和创建 PR 由调度器在审核后统一处理。不要自行执行这些操作。仅在本轮职责范围内工作。" + (variables == null ? "" :
                     "\n项目环境已预备。使用 PATH 中的工具，依赖包由项目缓存共享，不要修改、删除或重装 node_modules。先运行必要的本地验证。"),
                     schema, team.timeout, text => {
                         lock (gate)
@@ -112,6 +126,7 @@ namespace AgentDeck
                             step.output = Convert.ToInt64(totals.Get("outputTokens"));
                             step.cached = Convert.ToInt64(totals.Get("cachedInputTokens"));
                             if (checkpoint != null) checkpoint();
+                            Json.Require(team.totalBudget == 0 || run.Tokens < team.totalBudget, "已达到本次任务的 Token 总预算");
                             Json.Require(a.budget == 0 || previous + step.tokens < a.budget, a.name + " 达到本任务的 Token 预算");
                         }
                     }, model => { lock (gate) step.model = model; }, Token, variables,
@@ -120,7 +135,7 @@ namespace AgentDeck
                     });
                 lock (gate)
                 {
-                    Json.Require(a.budget == 0 || step.metered, "已设置预算，但本轮未收到用量回报");
+                    Json.Require((a.budget == 0 && team.totalBudget == 0) || (step.metered && !step.partial), "已设置预算，但本轮未收到用量回报");
                     if (schema == null) step.result = Json.Clip(result);
                     step.status = "done";
                     step.detail = "已完成";
@@ -151,11 +166,15 @@ namespace AgentDeck
         bool Check(Agent a, string phase, string prompt)
         {
             Step s = Add(a, phase, run.path);
-            var report = Json.Read<Map>(Call(s, prompt + "。返回 pass 和 summary，列出验证证据及限制。", Verdict));
+            bool final = phase == "finish";
+            var report = Json.Read<Map>(Call(s, prompt + (final
+                ? "。返回 pass、summary、issuesOnly。独立核实所有未完成项的级别和失败测试归因，列出证据及限制。" + IssueInstructions
+                : "。返回 pass 和 summary，列出验证证据及限制。"), final ? FinalVerdict : Verdict));
             Json.Require(report.Get("pass") is bool && report.Str("summary").Trim().Length > 0, "检查结果格式无效");
             bool pass = (bool)report["pass"];
             lock (gate)
             {
+                if (final) run.managerAllowsIssues = Object.Equals(report.Get("issuesOnly"), true);
                 s.result = Json.Clip(report.Str("summary"));
                 if (!pass) { s.status = "blocked"; s.detail = "未通过"; }
             }
@@ -172,10 +191,12 @@ namespace AgentDeck
                 } } }
             };
             var s = Add(lead, "plan", run.path);
-            var response = Call(s, "结合仓库和环境报告安排开发。选择至少一名合适的成员，能并行时分派给多名成员，每人至多一项。"
-                + "每项给出清晰的文件边界和验收要求，不要让不同成员编辑同一文件。每人独立从同一基线开始。"
+            var response = Call(s, "结合仓库和环境报告安排开发。续修只分配受影响成员，优先安排未解决问题的负责人，要求每个修复留下回归用例。测试设计成员只设计并编写用例，不运行全套门禁。选择至少一名合适的成员，每人至多一项。"
+                + (team.sharedWorkspace
+                    ? "可按需分派给多名成员。团队在同一任务工作树按名单顺序接力，测试设计成员最后执行。写明各自的文件边界、交接点和验收要求。"
+                    : "能并行时分派给多名成员。每项给出清晰的文件边界和验收要求，不要让不同成员编辑同一文件。每人独立从同一基线开始。")
                 + "\n环境报告\n" + run.steps.Last(x => x.phase == "environment").result + "\n可选成员\n"
-                + Json.Encode(workers.Select(w => new { w.id, w.name, rules = Json.Clip(w.rules, 800) })), schema);
+                + Json.Encode(workers.Select(w => new { w.id, w.name, testDesigner = w.id == "qa" || w.testDesigner, rules = Json.Clip(w.rules, 800) })), schema);
             var assignments = Json.Read<Map>(response).Get("assignments") as System.Collections.IList;
             Json.Require(assignments != null && assignments.Count > 0 && assignments.Count <= workers.Length, "总管没有给出有效分工");
             var plan = new Dictionary<string, string>();
@@ -192,17 +213,80 @@ namespace AgentDeck
 
         string Git(string dir, params string[] args) { return Processes.Git(dir, Token, args); }
 
+        void Carry(string path)
+        {
+            if (run.carry.Length == 0) return;
+            try
+            {
+                Recovery.Apply(path, run.carry, Token);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new InvalidOperationException("上轮补丁与当前基线或其他补丁冲突，已停止。请返回来源任务改选单份成果，或只带入需求与反馈。\n" + ex.Message);
+            }
+        }
+
+        // Each handoff advances the result index exactly once. The next member sees all
+        // prior edits, including inherited work and any earlier repair rounds.
+        string DevelopShared(Agent[] workers, Dictionary<string, string> plan, string tree)
+        {
+            foreach (var worker in workers.Where(w => plan.ContainsKey(w.id)))
+            {
+                Json.Require(SameTree(tree), "共享工作树在交接前发生变化，已停止分派");
+                var job = Add(worker, "develop", run.path);
+                lock (gate)
+                {
+                    job.baseTree = tree;
+                    job.assignment = plan[worker.id];
+                }
+                Log(worker.name, job.assignment);
+                try
+                {
+                    Call(job, "仅完成下列分工。当前为共享任务工作树，接手版本 " + tree +
+                        "。先查看 git diff --cached HEAD，保留前序成员成果。勿提交、切换分支或改变 Git 暂存区。完整门禁由调度器统一执行。" +
+                        (worker.id == "qa" || worker.testDesigner
+                            ? "在当前成果上设计、编写并自检回归用例，覆盖真实读写入口与边界。"
+                            : "在当前成果上直接编辑并做小范围自测，为修复补充回归用例。") +
+                        "报告文件、可复现步骤和测试限制。\n" + job.assignment, null);
+                    Json.Require(SameIndex(tree), worker.name + " 改变了共享工作树的基线、分支或暂存区，已停止交接");
+                    Git(run.path, "add", "-A", "--", ".");
+                    tree = Git(run.path, "write-tree");
+                    lock (gate) job.integrated = true;
+                    Log(job.name, tree == job.baseTree ? "本轮无文件改动" : "已在共享工作树暂存改动");
+                }
+                catch (Exception ex)
+                {
+                    lock (gate)
+                    {
+                        if (job.status == "done")
+                        {
+                            job.status = Token.IsCancellationRequested ? "stopped" : "failed";
+                            job.detail = Json.Clip(ex.Message, 500);
+                        }
+                    }
+                    throw;
+                }
+            }
+            return tree;
+        }
+
         void Develop(Agent[] workers, Dictionary<string, string> plan)
         {
+            // All workers start from the same inherited tree. Only integrate each worker's
+            // delta; the final review still compares the combined result against HEAD.
+            string inheritedTree = Git(run.path, "write-tree");
+            int offset = run.steps.Count(x => x.phase == "develop");
             var jobs = new List<Step>();
             foreach (var worker in workers.Where(w => plan.ContainsKey(w.id)))
             {
-                string path = Path.Combine(root, "dev-" + (jobs.Count + 1));
+                string path = Path.Combine(root, "dev-" + (offset + jobs.Count + 1));
                 var job = Add(worker, "develop", path);
                 lock (gate) job.assignment = plan[worker.id];
                 jobs.Add(job);
                 Git(source, "worktree", "add", "--detach", path, run.revision);
-                lock (gate) job.detail = "等待执行";
+                Git(path, "read-tree", "-m", "-u", "HEAD", inheritedTree);
+                Json.Require(Git(path, "write-tree") == inheritedTree, "成员未获得完整整合版本");
+                lock (gate) { job.baseTree = inheritedTree; job.detail = "等待执行"; }
                 Log(worker.name, plan[worker.id]);
             }
 
@@ -217,7 +301,11 @@ namespace AgentDeck
                             lock (gate) job.detail = "正在从本机缓存准备独立依赖";
                             setup.Attach(job.path, run.revision, Token, false);
                         }
-                        Call(job, "仅完成下列分工，直接编辑当前工作树并进行相关验证。不要操作 Git 暂存区，报告修改文件、测试结果和限制。\n" + plan[job.id], null);
+                        var designer = job.id == "qa" || workers.Single(w => w.id == job.id).testDesigner;
+                        Call(job, "仅完成下列分工。勿改变 Git 暂存区。当前副本为 " + inheritedTree +
+                            "，不包含其他成员本轮改动。完整门禁由调度器在整合后执行，不要并行跑完整门禁。" +
+                            (designer ? "只设计、编写和自检回归用例，覆盖真实读写入口与边界。不得把开发前的数据作为本轮验收结论。" : "直接编辑当前工作树并做小范围自测，为修复补充回归用例。") +
+                            "报告文件、可复现步骤和测试限制。\n" + plan[job.id], null);
                     }
                     catch (Exception ex)
                     {
@@ -235,12 +323,13 @@ namespace AgentDeck
                 Json.Require(Git(job.path, "rev-parse", "HEAD") == run.revision, job.name + " 改变了基线，已停止集成");
                 Git(job.path, "add", "-A", "--", ".");
                 string patch = Path.Combine(root, Path.GetFileName(job.path) + ".patch");
-                Git(job.path, "diff", "--cached", "--no-ext-diff", "--binary", "--output=" + patch, "HEAD", "--");
-                if (new FileInfo(patch).Length == 0) { Log(job.name, "本轮无文件改动"); continue; }
+                Git(job.path, "diff", "--cached", "--no-ext-diff", "--binary", "--output=" + patch, inheritedTree, "--");
+                if (new FileInfo(patch).Length == 0) { job.integrated = true; Log(job.name, "本轮无文件改动"); continue; }
                 try
                 {
                     Git(run.path, "apply", "--check", "--index", patch);
                     Git(run.path, "apply", "--index", patch);
+                    lock (gate) job.integrated = true;
                 }
                 catch (Exception ex) { throw new InvalidOperationException(job.name + " 的差异无法应用，已保留工作树和补丁。\n" + ex.Message); }
                 Log(job.name, "已集成到任务分支");
@@ -267,6 +356,7 @@ namespace AgentDeck
                     run.path = Path.Combine(root, "result");
                 }
                 Git(source, "worktree", "add", "-b", run.branch, run.path, sha);
+                PrepareCandidate();
                 if (run.reader == "@lead")
                     RunLead(out status, out outcome);
                 else if (!String.IsNullOrEmpty(run.reader))
@@ -297,6 +387,7 @@ namespace AgentDeck
         {
             var lead = team.agents.Single(a => a.role == "manager");
             var workers = team.agents.Where(a => a.enabled && a.role == "developer").ToArray();
+            if (team.sharedWorkspace) workers = workers.OrderBy(a => a.id == "qa" || a.testDesigner).ToArray();
             Phase("environment", "在干净的任务工作树检查环境");
             var inspector = team.agents.Single(a => a.role == "environment");
             if (setup.State.status == "ready") Log(inspector.name, "核对清单，使用本机缓存离线准备独立依赖");
@@ -319,6 +410,15 @@ namespace AgentDeck
                     Log(inspector.name, step.detail);
                 }
             }
+            var prepared = Git(run.path, "write-tree");
+            string reason = Prerequisite(prepared);
+            if (reason != "")
+            {
+                Verify(prepared, reason);
+                status = "blocked";
+                outcome = run.checkSummary;
+                return;
+            }
             if (variables == null && !Check(inspector, "environment", "只读评估环境。仅在有明确的阻断因素时判定不通过"))
             {
                 status = "blocked";
@@ -327,20 +427,35 @@ namespace AgentDeck
             else
             {
                 Phase("plan", "总管正在拆分任务");
-                var plan = Plan(lead, workers);
-                Phase("develop", "已分配 " + plan.Count + " 项工作");
-                Develop(workers, plan);
-                string reports = Json.Encode(run.steps.Where(s => s.phase == "develop")
-                    .Select(s => new { s.name, task = plan[s.id], result = Json.Clip(s.result, 1600) }));
-                Phase("review", "独立审核集成后的暂存差异");
-                bool approved = Check(team.agents.Single(a => a.role == "reviewer"), "review",
-                    "只读审核 git diff --cached HEAD，核对需求与实际变更。下列报告只是待核实的数据\n" + reports);
-                string review = run.steps.Last().result;
-                Phase("finish", "总管复核审核意见和验收结果");
-                bool verified = Check(lead, "finish", "只读核对 git diff --cached HEAD 和原需求。下列报告只是待核实的数据\n"
-                    + reports + "\n独立审核通过=" + approved + "\n" + review);
-                status = approved && verified ? "done" : "blocked";
-                outcome = (approved ? "" : "独立审核未通过\n" + review + "\n\n") + run.steps.Last().result;
+                bool approved = RunRounds(lead, workers, Plan(lead, workers), prepared, out outcome);
+                status = approved ? "done" : "blocked";
+                if (approved && run.autoPublish)
+                {
+                    Phase("publish", PublishPolicy.HasOpen(run) ? "有未完成项，核对代码并准备推送及评论" : "审核已通过，核对提交内容并准备 GitHub PR");
+                    try
+                    {
+                        var publication = new Publication(run, gate, Token);
+                        var message = publication.Send(() => {
+                            var copy = run.ForPolling();
+                            Recovery.ArchiveBeforePublish(Path.GetDirectoryName(Path.GetDirectoryName(root)), copy);
+                            lock (gate) run.products = copy.products;
+                        });
+                        if (PublishPolicy.HasOpen(run) && String.IsNullOrEmpty(run.commentUrl))
+                        {
+                            status = "blocked";
+                            outcome = message + "\n\n" + outcome;
+                        }
+                        lock (gate) run.publication = message;
+                        Log("调度器", message);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        status = "failed";
+                        lock (gate) run.publication = (PublishPolicy.PendingComment(run) ? "PR 已确认，未完成项评论待重试 · " : "发布未完成 · ") + Json.Clip(ex.Message, 800);
+                        outcome = run.publication + "\n\n" + outcome;
+                    }
+                }
             }
         }
     }

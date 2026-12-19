@@ -80,7 +80,23 @@ namespace AgentDeck
         public static string Git(string cwd, CancellationToken token, params string[] args)
         {
             token.ThrowIfCancellationRequested();
-            using (var p = Start(Find("git.exe"), cwd, args))
+            return GitWith(null, cwd, token, args);
+        }
+
+        public static string MergeTrees(string cwd, CancellationToken token, string left, string right)
+        {
+            return InvokeGit(null, cwd, token, true, new[] { "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", left, right });
+        }
+
+        public static string GitWith(IDictionary<string,string> vars, string cwd, CancellationToken token, params string[] args)
+        {
+            return InvokeGit(vars, cwd, token, false, args);
+        }
+
+        static string InvokeGit(IDictionary<string,string> vars, string cwd, CancellationToken token, bool merge, string[] args)
+        {
+            token.ThrowIfCancellationRequested();
+            using (var p = StartWith(vars, Find("git.exe"), cwd, args))
             using (token.Register(() => Kill(p)))
             {
                 p.StandardInput.Close();
@@ -92,6 +108,7 @@ namespace AgentDeck
                     throw new TimeoutException("Git 操作超时，请检查远端连接和凭据");
                 }
                 token.ThrowIfCancellationRequested();
+                if (merge && p.ExitCode == 1 && output.Result.TrimEnd('\0').Contains('\0')) return output.Result;
                 Json.Require(p.ExitCode == 0, "Git " + args[0] + " 失败 · " + Json.Clip(errors.Result.Trim(), 1000));
                 return output.Result.Trim();
             }

@@ -1,0 +1,31 @@
+{
+  "kind": "agent-producer.project-skill",
+  "version": 1,
+  "name": "示例 · 文档维护",
+  "agents": [
+    {
+      "id": "lead",
+      "name": "任务总管",
+      "role": "manager",
+      "rules": "先界定目标读者和验收标准，安排文档编辑，再核对示例与代码。"
+    },
+    {
+      "id": "docs",
+      "name": "文档编辑",
+      "role": "developer",
+      "rules": "沿用项目术语，更新使用说明。只修改指定的文档文件，标注未验证的命令。"
+    },
+    {
+      "id": "review",
+      "name": "独立审核",
+      "role": "reviewer",
+      "rules": "只读核对变更范围、命令参数和链接，逐项标明可复核的依据。"
+    },
+    {
+      "id": "env",
+      "name": "环境检查",
+      "role": "environment",
+      "rules": "只读检查工具版本和文档构建条件，不安装依赖。"
+    }
+  ]
+}

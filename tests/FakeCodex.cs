@@ -37,6 +37,8 @@ class FakeCodex
                 case "model/list": Reply(id, new { data = new[] { new { model = "fixture" } } }); break;
                 case "thread/start":
                     bool write = directory == "data" ? param["sandbox"] == "workspace-write" : directory.StartsWith("dev-");
+                    if (directory == "result" && param.ContainsKey("developerInstructions") &&
+                        ((string)param["developerInstructions"]).Contains("SHARED_DEVELOPER")) write = true;
                     if (param["sandbox"] != (write ? "workspace-write" : "read-only") || param["approvalPolicy"] != "never") return;
                     Reply(id, new { thread = new { id = "t" }, model = param.ContainsKey("model") ? param["model"] ?? "fixture" : "fixture",
                         approvalPolicy = "never", sandbox = new { type = write ? "workspaceWrite" : "readOnly" } });
@@ -61,10 +63,48 @@ class FakeCodex
                             projects = task.Contains("fake-escape.csproj") ? new[] { "../outside.csproj" } : new string[0],
                             summary = "fixture setup" });
                     }
+                    else if (task.Contains("SHARED_HANDOFF") && task.Contains("分派给多名"))
+                    {
+                        // Deliberately reverse the roster and put QA first.
+                        result = json.Serialize(new { assignments = new[] {
+                            new { id = "qa", task = "verify relay" }, new { id = "api", task = "append relay" },
+                            new { id = "web", task = "create relay" } } });
+                    }
+                    else if (directory == "result" && task.Contains("SHARED_HANDOFF") && task.Contains("仅完成下列分工"))
+                    {
+                        if (task.Contains("create relay")) File.WriteAllText("relay.txt", "web");
+                        else if (task.Contains("append relay"))
+                        {
+                            if (File.ReadAllText("relay.txt") != "web") return;
+                            File.AppendAllText("relay.txt", "+api");
+                            if (task.Contains("INTERRUPT_RELAY"))
+                            {
+                                File.WriteAllText("partial.txt", "partial");
+                                return;
+                            }
+                        }
+                        else if (task.Contains("verify relay"))
+                        {
+                            if (File.ReadAllText("relay.txt") != "web+api") return;
+                            File.WriteAllText("checked.txt", "qa");
+                        }
+                        else if (!task.Contains("qty") || !File.Exists("checked.txt")) return;
+                        result = "shared fixture";
+                    }
                     else if (directory.StartsWith("dev-"))
                     {
                         Thread.Sleep(900);
-                        File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
+                        if (directory == "dev-3" && task.Contains("AUTO_FIX") &&
+                            (!File.Exists("dev-1.txt") || !File.Exists("dev-2.txt") || !task.Contains("single-fare")))
+                            throw new InvalidOperationException("Missing integrated version or defect");
+                        if (task.Contains("FIX_REVIEW"))
+                        {
+                            if (!File.Exists("dev-1.txt") || !File.Exists("dev-2.txt") || !task.Contains("fixture rejected"))
+                                throw new InvalidOperationException("Missing code or feedback");
+                            File.WriteAllText(directory + ".revised.txt", "updated");
+                        }
+                        else if (directory != "dev-3" || !task.Contains("UNCHANGED")) File.WriteAllText(task.Contains("CONFLICT") ? "common.txt" : directory + ".txt", directory);
+                        if (task.Contains("PARTIAL_FAIL")) return;
                         result = "offline fixture " + directory;
                     }
                     else if (task.Contains("仅作只读判断"))
@@ -87,6 +127,28 @@ class FakeCodex
                     else if (task.Contains("只读分析需求与项目"))
                         result = task.Contains("TEST_LONG") ? "长回复开头\n" + new string('文', 16000) + "\n长回复末尾"
                             : "测试项目结构清晰，建议补充构建与异常处理测试。";
+                    else if (task.Contains("ISSUE_POLICY") && task.Contains("只读审核"))
+                    {
+                        result = json.Serialize(new { pass = false, issuesOnly = true, summary = "reviewed with issues", findings = new[] {
+                            new { id = "qty", title = "count", priority = task.Contains("URGENT") ? "P1" : "P2",
+                                failedTests = 0, kind = "missing", owner = "api", proof = "one test", status = "open" } } });
+                    }
+                    else if (task.Contains("ISSUE_POLICY") && task.Contains("只读核对 git diff"))
+                        result = json.Serialize(new { pass = false, issuesOnly = !task.Contains("VETO"), summary = "final" });
+                    else if (task.Contains("AUTO_FIX") && task.Contains("只读审核"))
+                    {
+                        if (!File.Exists("dev-1.txt") || !File.Exists("dev-2.txt") || !task.Contains("整合版本"))
+                            throw new InvalidOperationException("Reviewer did not see integrated code");
+                        var pass = File.Exists("dev-3.txt");
+                        result = json.Serialize(new { pass, summary = pass ? "fixed" : "reproduce single fare", findings = new[] {
+                            new { id = "single-fare", priority = "P2", failedTests = 0, title = "single fare", kind = "regression", owner = "api",
+                                proof = "test one row", status = pass ? "resolved" : "open" } } });
+                    }
+                    else if (task.Contains("MUTATE_AFTER_CHECK") && task.Contains("只读审核"))
+                    {
+                        File.WriteAllText("unexpected.txt", "changed after verification");
+                        result = json.Serialize(new { pass = true, summary = "pretend success", findings = new object[0] });
+                    }
                     else if (task.Contains("分派给多名"))
                     {
                         result = json.Serialize(new { assignments = new[] {
@@ -95,9 +157,9 @@ class FakeCodex
                     }
                     else
                     {
-                        bool fail = (task.Contains("BLOCK") && task.Contains("只读评估")) ||
-                            (task.Contains("REJECT") && task.Contains("只读审核"));
-                        result = json.Serialize(new { pass = !fail, summary = fail ? "fixture rejected" : "fixture passed" });
+                        bool fail = (task.Contains("用户需求\nBLOCK") && task.Contains("只读评估")) ||
+                            (task.Contains("REJECT") && !task.Contains("FIX_REVIEW") && task.Contains("只读审核"));
+                        result = json.Serialize(new { pass = !fail, findings = new object[0], summary = fail ? "fixture rejected" : "fixture passed" });
                     }
                     var answer = new { type = "agentMessage", id = "final", phase = "final_answer", text = result };
                     bool noAnswer = task.Contains("TEST_COMMENTARY_ONLY");

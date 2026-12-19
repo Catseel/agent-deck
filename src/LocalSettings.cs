@@ -14,7 +14,7 @@ namespace AgentDeck
     {
         static int browsing;
 
-        public static string Browse(string initial)
+        public static string Browse(string initial, bool storage = false)
         {
             Json.Require(Interlocked.Exchange(ref browsing, 1) == 0, "已有文件夹选择窗口");
             string selected = "";
@@ -25,7 +25,7 @@ namespace AgentDeck
                     try
                     {
                         using (var dialog = new FolderBrowserDialog {
-                            Description = "选择本地项目文件夹或 Git 仓库根目录", ShowNewFolderButton = false,
+                            Description = storage ? "选择 Agent Producer 专用空目录" : "选择本地项目文件夹或 Git 仓库根目录", ShowNewFolderButton = storage,
                             SelectedPath = Directory.Exists(initial) ? initial : ""
                         })
                         using (var owner = new Form { TopMost = true, ShowInTaskbar = false, Opacity = 0 })

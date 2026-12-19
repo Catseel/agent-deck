@@ -13,11 +13,12 @@ try {
     & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll "/out:$out\codex.exe" tests\FakeCodex.cs
     if ($LASTEXITCODE) { throw 'FakeCodex build failed' }
     $files = (Get-ChildItem -Path 'src\*.cs').FullName
-    foreach ($suite in 'WorkspaceTests', 'ProfileTests', 'ReplyStreamTests', 'ProjectConversationsTests', 'MemoryTests') {
+    foreach ($suite in 'WorkspaceTests', 'IntegratedTestsTests', 'WorkflowTests', 'StorageTests', 'ProfileTests', 'PublicationTests', 'PublishPolicyTests', 'PrCommentTests', 'ReplyStreamTests', 'ProjectConversationsTests', 'MemoryTests', 'PortableNodeTests', 'EnvironmentInstallTests') {
         $testFiles = $files
         $testOut = $out
         if ($suite -eq 'ProfileTests') {
             $testFiles += (Resolve-Path -LiteralPath 'src\desktop\Profiles.cs').Path
+            $testFiles += (Resolve-Path -LiteralPath 'tools\ImportDesktopHistory.cs').Path
         }
         if ($suite -eq 'ProjectConversationsTests') {
             # This suite creates its own codex.exe on PATH. Keep the shared fixture out of its directory.
