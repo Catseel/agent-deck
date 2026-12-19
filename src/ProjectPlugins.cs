@@ -11,14 +11,13 @@ namespace AgentDeck
 {
     // Executable project UI is an explicit import, separate from both team configuration
     // and the source tree. No paths, executables, native modules or credentials in this API.
-    sealed class PluginPack
+    sealed partial class PluginPack
     {
         public string kind, id, name, description, html, css, script;
         public string[] capabilities;
         public int version;
         internal bool Enabled;
         internal string Session;
-        internal object Info { get { return new { id, name, description, version, capabilities, enabled = Enabled }; } }
         static readonly string[] Valid = { "storage", "tasks", "attachments", "checks", "board", "copy" };
 
         public static PluginPack Parse(string json)
@@ -26,7 +25,7 @@ namespace AgentDeck
             Json.Require(Encoding.UTF8.GetByteCount(json) <= 1048576, "插件包超过 1 MB");
             var obj = Json.Read<Map>(json);
             var keys = new[] { "kind","version","id","name","description","capabilities","html","css","script" };
-            Json.Require(obj != null && obj.Count == keys.Length && keys.All(k => obj.ContainsKey(k)) &&
+            Json.Require(obj != null && obj.Count == keys.Length + (obj.ContainsKey("release") ? 1 : 0) && keys.All(k => obj.ContainsKey(k)) &&
                 obj.Str("kind") == "agent-producer.plugin" && Object.Equals(obj.Get("version"), 1), "不支持此插件格式");
             var id = obj.Str("id");
             Json.Require(Regex.IsMatch(id, @"\A[a-z][a-z0-9-]{1,47}\z"), "插件 ID 无效");
@@ -41,6 +40,7 @@ namespace AgentDeck
             Json.Require(pack.name.Length > 0 && pack.name.Length <= 48 && !pack.name.Any(Char.IsControl)
                 && pack.description.Length <= 600 && pack.html.Length > 0 && pack.script.Length > 0 &&
                 obj.Get("css") is string && obj.Get("description") is string, "请检查插件名称、描述和页面内容");
+            pack.Identify(json, obj);
             return pack;
         }
     }
@@ -92,11 +92,12 @@ namespace AgentDeck
                     {
                         var file = PluginFile(dir, "installed.json");
                         if (!File.Exists(file)) continue;
-                        Json.Require(new FileInfo(file).Length <= 8388608, "包过大");
+                        Json.Require(new FileInfo(file).Length <= 25165824, "包过大");
                         var row = Json.Read<Map>(File.ReadAllText(file));
                         var pack = PluginPack.Parse(row.Str("package"));
                         Json.Require(Path.GetFileName(dir) == "app-" + pack.id, "插件目录不匹配");
                         pack.Enabled = Object.Equals(row.Get("enabled"), true);
+                        pack.RestoreUpdates(row);
                         plugins.Add(pack.id, pack);
                     }
                     catch (Exception) { warning = "有插件无法读取，请核对插件文件后重新导入。"; }
@@ -113,13 +114,15 @@ namespace AgentDeck
         void SetPlugin(PluginPack pack, bool enabled)
         {
             Json.Require(!Busy && (plugins.ContainsKey(pack.id) || plugins.Count < 32), "请等待当前任务结束，单个项目最多安装 32 个插件");
-            var path = PluginFile(PluginHome(pack.id), "installed.json");
-            var data = new { package = Json.Encode(new { pack.kind, pack.id, pack.version, pack.name,
-                pack.description, pack.capabilities, pack.html, pack.css, pack.script }), enabled };
-            WritePluginFile(path, Json.Encode(data));
-            pack.Session = null;
-            pack.Enabled = enabled;
-            plugins[pack.id] = pack;
+            PluginPack prior;
+            plugins.TryGetValue(pack.id, out prior);
+            var updates = prior == null ? new PluginUpdates() : prior.Updates.Copy();
+            if (prior != null && prior.Fingerprint != pack.Fingerprint)
+            {
+                updates.Previous = PluginPack.Parse(prior.Raw);
+                updates.ClearCheck();
+            }
+            PersistPlugin(pack, enabled, updates, true);
         }
 
         internal PluginPack PluginFrame(string session)
@@ -171,6 +174,9 @@ namespace AgentDeck
         string PluginRequest(string route, string body)
         {
             var req = Json.Read<Map>(body);
+            if (route == "/plugin-origin" || route == "/plugin-subscribe" || route == "/plugin-refresh" ||
+                route == "/plugin-auto" || route == "/plugin-upgrade" || route == "/plugin-rollback")
+                return ManagePlugin(route, req);
             string repo;
             var data = req.Child("data") ?? new Map();
             lock (gate)

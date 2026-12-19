@@ -163,6 +163,7 @@ namespace AgentDeck
                     "快捷方式与本地配置指向不同项目，已取消打开。请重新创建项目入口。");
                 pinned = project;
                 LoadPlugins();
+                StartPluginTimer();
                 if (File.Exists(SkillFile))
                 {
                     try
@@ -666,6 +667,7 @@ namespace AgentDeck
         public void Dispose()
         {
             shutdown.Cancel();
+            if (pluginTimer != null) pluginTimer.Dispose();
             if (job != null) job.Wait(5000);
         }
     }

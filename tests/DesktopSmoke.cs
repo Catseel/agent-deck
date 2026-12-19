@@ -253,6 +253,61 @@ class DesktopSmoke
         Console.WriteLine("PASS storage location and cleanup preview");
     }
 
+    // Keep Git local and supply an offline publication through the normal host
+    // loader. All buttons, dialogs and package writes run through desktop APIs.
+    static async Task PluginCenter(object host, string project, string example)
+    {
+        var asm = host.GetType().Assembly;
+        var git = asm.GetType("AgentDeck.Processes").GetMethod("Git");
+        git.Invoke(null, new object[] {project, System.Threading.CancellationToken.None,
+            new[] {"remote","add","origin","https://github.com/example/team-tools.git"}});
+        var updated = serializer.Deserialize<System.Collections.Generic.Dictionary<string,object>>(File.ReadAllText(example));
+        updated["release"] = "1.1.0";
+        updated["description"] = "支持在项目验收清单里添加、保存和勾选交付检查项。";
+        var fixture = serializer.Serialize(updated);
+        Func<string,string,System.Threading.CancellationToken,string> fetch = (repo, id, stop) => {
+            if (repo != "example/team-tools" || id != "review-notes") throw new Exception("Unexpected source");
+            return fixture;
+        };
+        host.GetType().GetField("PluginFetch", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(host, fetch);
+        await Click("nav:plugins");
+        await Expect("document.querySelector('#plugin-center')");
+        await Click("plugin-subscribe:review-notes");
+        await Expect("dialog.open && dialog.innerText.includes('example/team-tools')");
+        await Eval("document.querySelector('#plugin-confirm').requestSubmit()");
+        await Expect("state.plugins[0].available?.release==='1.1.0' && !pluginPending.size && document.querySelector('.update-count')");
+        await Eval("document.activeElement.blur()");
+        await Capture("desktop-plugin-center");
+        await Click("plugin-upgrade:review-notes");
+        await Expect("state.plugins[0].release==='1.1.0' && !pluginPending.size && !state.plugins[0].available");
+        await Eval("if(dialog.open)dialog.close()");
+        await Click("plugin-auto:review-notes");
+        await Expect("!state.plugins[0].autoCheck && !pluginPending.size");
+        await Eval("if(dialog.open)dialog.close()");
+        await Capture("desktop-plugin-upgraded");
+        await Click("plugin-rollback:review-notes");
+        await Expect("dialog.open && document.querySelector('#plugin-confirm')");
+        await Eval("document.querySelector('#plugin-confirm').requestSubmit()");
+        await Expect("state.plugins[0].release!=='1.1.0' && !pluginPending.size && state.plugins[0].previous?.release==='1.1.0'");
+        await Eval("if(dialog.open)dialog.close()");
+        await Click("plugin-refresh:review-notes");
+        await Expect("state.plugins[0].available?.release==='1.1.0' && !pluginPending.size");
+        updated["release"] = "1.2.0";
+        updated["capabilities"] = new[] {"storage","copy"};
+        fixture = serializer.Serialize(updated);
+        await Click("plugin-refresh:review-notes");
+        await Expect("state.plugins[0].available?.release==='1.2.0' && !pluginPending.size");
+        await Click("plugin-upgrade:review-notes");
+        await Expect("dialog.open && dialog.innerText.includes('剪贴板') && state.plugins[0].release!=='1.2.0'");
+        await Click("cancel");
+        await Expect("!dialog.open && state.plugins[0].release!=='1.2.0'");
+        await Click("plugin-upgrade:review-notes");
+        await Expect("dialog.open && document.querySelector('#plugin-confirm')");
+        await Eval("document.querySelector('#plugin-confirm').requestSubmit()");
+        await Expect("state.plugins[0].release==='1.2.0' && !pluginPending.size");
+        Console.WriteLine("PASS desktop plugin center: origin, auto switch, one-click upgrade, rollback, recheck and permission consent");
+    }
+
     static async Task PluginPanel(string file, string shot)
     {
         var example = File.ReadAllText(file);
@@ -349,7 +404,9 @@ class DesktopSmoke
                         await Click("skill-toggle");
                         await Expect("!state.skill.enabled && !state.team.sharedWorkspace && state.team.agents[1].id==='web'");
                         Console.WriteLine("PASS project skill import preview, activation, shared routing and rollback");
-                        await PluginPanel(Path.Combine(Path.GetDirectoryName(typeof(DesktopSmoke).Assembly.Location), "..", "..", "..", "examples", "review-notes.applugin.json"), "desktop-plugin");
+                        var samplePlugin = Path.Combine(Path.GetDirectoryName(typeof(DesktopSmoke).Assembly.Location), "..", "..", "..", "examples", "review-notes.applugin.json");
+                        await PluginPanel(samplePlugin, "desktop-plugin");
+                        await PluginCenter(host, args[3], samplePlugin);
                     }
                     else await Test(home, args[3]);
                     exit = 0;
