@@ -30,7 +30,7 @@ class DesktopSmoke
             await Task.Delay(140);
         }
         if (view.CoreWebView2 == null) throw new Exception("WebView2 did not finish starting before the deadline");
-        throw new Exception(condition + " not met: " + await Eval("document.body.innerText.slice(0,350)"));
+        throw new Exception(condition + " not met: " + await Eval("(dialog.open?dialog:document.body).innerText.slice(0,350)"));
     }
 
     static Task<string> Click(string id)
@@ -57,9 +57,9 @@ class DesktopSmoke
         await Expect("state.env.ready && state.env.sandbox && state.project==='' && state.usage.all.total.tokens===0");
         await Expect("[...document.querySelectorAll('nav button')].map(el=>el.textContent.trim()).join('|')==='总览|Agent 管理|模型中心|任务管理|配置与迁移|Token 用量'");
         await Expect("document.querySelectorAll('.people button').length===7 && document.querySelector('.connection').innerText.includes('Codex 已连接')");
-        await Expect("document.querySelectorAll('.node').length===6 && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('AP') && document.querySelector('.brand').textContent.trim()==='Agent Producer' && document.title.startsWith('Agent Producer')");
+        await Expect("document.querySelectorAll('.node').length===7 && document.querySelector('.graph').innerText.includes('整合验收') && getComputedStyle(document.querySelector('.brand'),'::after').content.includes('AP') && document.querySelector('.brand').textContent.trim()==='Agent Producer' && document.title.startsWith('Agent Producer')");
         await Expect("location.origin==='https://agentdeck.invalid' && !dialog.open");
-        Console.WriteLine("PASS EXE assets, virtual origin, six roles, Codex handshake");
+        Console.WriteLine("PASS EXE assets, virtual origin, six roles, local integration check, Codex handshake");
         Console.WriteLine("Brand height, content and container widths: " + await Eval("((el)=>[el.offsetHeight,el.scrollWidth,el.clientWidth])(document.querySelector('.brand'))"));
         await Expect("document.querySelector('.brand').offsetHeight<=36 && document.querySelector('.brand').scrollWidth<=document.querySelector('.brand').clientWidth");
         await Capture("desktop");
@@ -178,9 +178,9 @@ class DesktopSmoke
         await Click("cancel");
         await Click("nav:history");
         await Eval("document.querySelector('.record').click()");
-        await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===6");
+        await Expect("document.querySelector('.report') && document.querySelectorAll('.report details').length===7 && state.current.checkedTree===state.current.reviewedTree");
         await Capture("desktop-run-sample");
-        Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, six phases, 300 tokens, result report");
+        Console.WriteLine("PASS offline fixture UI: scan warning, draft to launch, seven phases, 300 tokens, result report");
         await Click("reply:2");
         await Expect("dialog.open && document.querySelectorAll('#reply-form .progress p').length===1 && document.querySelector('.answer p').textContent.includes('offline fixture dev-')");
         await Expect("dialog.innerText.includes('离线验收') && dialog.innerText.includes('本次分工') && !dialog.textContent.includes('wrong turn')");
@@ -209,6 +209,48 @@ class DesktopSmoke
         await Click("cancel");
         await Expect("state.usage.all.total.tokens===500 && !state.current.allowDevelopment");
         Console.WriteLine("PASS history body, original question, deduplication, lead consult, worker and final replies, unchanged usage on read");
+
+        await Click("task");
+        await Expect("document.querySelector('#repo-result.ready') && !document.querySelector('#launch-button').disabled");
+        await Eval("$('launch').elements.task.value='离线验收 · 为项目列表增加空状态提示，并补充接口异常测试。 REJECT'; $('launch-button').click()");
+        await Expect("!dialog.open && !state.busy && state.history.length===3 && state.current.status==='blocked'");
+        await Click("filter:attention");
+        await Eval("document.querySelector('.record').click()");
+        await Expect("selected && selected.status==='blocked' && selected.products[0].count===2");
+        await Eval("document.querySelector('.recovery details').open=true");
+        await Capture("desktop-review-recovery");
+        await Click("patch:result");
+        await Expect("dialog.open && document.querySelector('#patch-form .add').textContent.includes('dev-1.txt')");
+        await Capture("desktop-recovery-diff");
+        await Click("cancel");
+        await Eval("document.querySelector('.recovery button').click()");
+        await Expect("document.querySelector('#repo-result.ready') && $('launch').elements.inherited.value==='result'");
+        await Eval("$('launch').elements.adjustment.value='保留已完成的两个文件，按照审核意见修复接口超时的提示，并重新执行回归测试。';");
+        Console.WriteLine("Source selection " + await Eval("[$('task-source')?.value,selected?.id,$('launch').elements.autoPublish?.checked,document.querySelector('.revision pre')?.textContent.slice(0,85)]"));
+        await Expect("$('task-source').value===selected.id && $('launch').elements.autoPublish.checked && document.querySelector('.revision pre').textContent.includes('fixture rejected')");
+        await Capture("desktop-refine");
+        await Capture("desktop-source-publish");
+        await Eval("$('launch').querySelector('[value=draft]').click()");
+        await Expect("!dialog.open && state.drafts.length===1 && state.drafts[0].parentId===state.current.id");
+        await Eval("document.querySelector('.draft-row .record').click()");
+        await Expect("document.querySelector('#repo-result.ready') && $('launch').elements.adjustment.value.includes('接口超时') && $('launch').elements.inherited.value==='result'");
+        await Eval("$('launch').elements.adjustment.value+=' FIX_REVIEW'; $('launch-button').click()");
+        await Expect("!dialog.open && !state.busy && state.history.length===4 && state.current.status==='done' && state.current.parentId===state.history[1].id && !state.drafts.length");
+        await Expect("state.usage.all.total.tokens===1100 && state.history[1].status==='blocked'");
+        Console.WriteLine("PASS blocked review, preserved files, supplement draft, new run and independent usage");
+        await Click("nav:settings");
+        await Click("storage-edit");
+        await Expect("document.querySelector('#storage-form [name=automatic]').checked");
+        await Capture("desktop-storage-settings");
+        await Click("cancel");
+        await Click("storage-scan");
+        await Expect("document.querySelectorAll('#disk-form .disk-item').length>=4");
+        await Eval("document.querySelector('#disk-trees').click()");
+        await Click("disk-all");
+        await Expect("document.querySelector('#disk-form [name=key]:checked') && !document.querySelector('#disk-submit').disabled && document.querySelector('.disk-list').scrollWidth<=document.querySelector('.disk-list').clientWidth");
+        await Capture("desktop-storage-cleanup");
+        await Click("cancel");
+        Console.WriteLine("PASS storage location and cleanup preview");
     }
 
     [STAThread]
@@ -232,6 +274,7 @@ class DesktopSmoke
         var loader = entry.GetMethod("PrepareRuntime", Internal).Invoke(null,new object[] { home });
         Console.WriteLine("PASS first launch, profile isolation, embedded SDK");
         int exit = 1;
+        using (var store = (IDisposable)assembly.GetType("AgentDeck.Storage").GetMethod("Open").Invoke(null, new object[] { home }))
         using (var host = (IDisposable)Activator.CreateInstance(assembly.GetType("AgentDeck.ConsoleHost"), home, ""))
         using (var window = (Form)Activator.CreateInstance(assembly.GetType("AgentDeck.DesktopWindow"),
             BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] {host, home, loader},null))
@@ -245,7 +288,29 @@ class DesktopSmoke
             window.Shown += async (s, e) => {
                 Console.WriteLine("Checking WebView2 startup");
                 try {
-                    if (args.Length == 5 && args[4] == "fixture") await Fixture(args[3]);
+                    if (args.Length == 5 && args[4] == "fixture")
+                    {
+                        await Fixture(args[3]);
+                        host.GetType().GetMethod("PinProject", BindingFlags.NonPublic | BindingFlags.Instance)
+                            .Invoke(host, new object[] { args[3] });
+                        await Eval("sync(true)");
+                        await Expect("state.pinned && document.querySelector('#skill-file')");
+                        var example = File.ReadAllText(Path.Combine(Path.GetDirectoryName(typeof(DesktopSmoke).Assembly.Location),
+                            "..", "..", "..", "examples", "project-skill.json"));
+                        await Eval("document.querySelector('#limits').scrollIntoView({block:'center'})");
+                        await Eval("(()=>{const dt=new DataTransfer(),el=document.querySelector('#skill-file');" +
+                            "dt.items.add(new File([" + serializer.Serialize(example) + "],'pack.json'));el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+                        await Expect("dialog.open && dialog.innerText.includes('文档编辑') && !state.skill");
+                        await Capture("desktop-skill-preview");
+                        await Eval("document.querySelector('#skill-preview').requestSubmit()");
+                        await Expect("!dialog.open && state.skill.enabled && state.team.sharedWorkspace && state.team.agents[1].id==='docs'");
+                        await Click("nav:dashboard");
+                        await Expect("document.querySelector('.graph').innerText.includes('接力开发')");
+                        await Click("nav:settings");
+                        await Click("skill-toggle");
+                        await Expect("!state.skill.enabled && !state.team.sharedWorkspace && state.team.agents[1].id==='web'");
+                        Console.WriteLine("PASS project skill import preview, activation, shared routing and rollback");
+                    }
                     else await Test(home, args[3]);
                     exit = 0;
                 }

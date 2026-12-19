@@ -118,7 +118,7 @@ namespace AgentDeck
             Assert(s.attempted && s.metered && s.phase == "inspect" && s.tokens == 50 && s.input == 40 && s.output == 10 &&
                 s.cached == 4 && !s.partial && s.result == r.outcome && Git(r.path, "status", "--porcelain") == "", "Inspect failed");
             var teamRun = TaskRun(setup, "");
-            Assert(teamRun.Tokens == 300 && teamRun.steps.All(x => x.attempted), "Wrong task usage");
+            Assert(teamRun.Tokens == 300 && teamRun.steps.Count(x => x.attempted) == 6 && teamRun.steps.Single(x => x.phase == "verify").tokens == 0, "Wrong task usage");
             Assert(Git(teamRun.path, "diff", "--cached", "--name-only").Replace("\r", "") == "dev-1.txt\ndev-2.txt", "Missing patches");
             Assert(!Directory.Exists(Path.Combine(project, ".git")) && !File.Exists(Path.Combine(project, "dev-1.txt")), "Source project modified");
             Console.WriteLine("PASS unsupported setup recovery, single-agent read-only, team isolation, token checkpoints");

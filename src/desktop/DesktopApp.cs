@@ -16,19 +16,25 @@ namespace AgentDeck
         {
             try
             {
-                var profile = DesktopProfile.Resolve(args, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-                bool first;
-                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, profile.EventName, out first))
-                {
-                    if (!first) { show.Set(); return; }
-                    Directory.CreateDirectory(profile.Home);
-                    var loader = PrepareRuntime(profile.Home);
-                    Run(profile, loader, show);
-                }
+                using (var storage = Storage.Open(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)))
+                    Start(args, storage);
             }
             catch (Exception error)
             {
                 MessageBox.Show("桌面版启动失败\n" + error.GetBaseException().Message, "Agent Producer", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        static void Start(string[] args, Storage storage)
+        {
+            var profile = DesktopProfile.Resolve(args, storage.Root);
+            bool first;
+            using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, profile.EventName, out first))
+            {
+                if (!first) { show.Set(); return; }
+                Directory.CreateDirectory(profile.Home);
+                var loader = PrepareRuntime(profile.Home);
+                Run(profile, loader, show);
             }
         }
 

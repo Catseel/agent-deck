@@ -37,7 +37,7 @@ const server=http.createServer(async(req,res)=>{
     let call, args
     if(!test && tools.includes('submit_result')) {
       call='submit_result'
-      args=plan?{assignments:[{id:'web',task:'前端'},{id:'api',task:'后端'}]}:{pass:true,summary:'检查完成'}
+      args=plan?{assignments:[{id:'web',task:'前端'},{id:'api',task:'后端'}]}:{pass:true,findings:[],summary:'检查完成'}
     }
     if(!test && id==='kimi') {
       const result=body.messages.find(m=>m.role==='tool')
@@ -131,7 +131,7 @@ async function main(){
     console.log(seen, s.current.stage, s.current.Tokens)
     assert.deepEqual(errors,[])
     assert.equal(s.current.status,'done',s.current.outcome)
-    assert.equal(s.current.steps.length,6)
+    assert.equal(s.current.steps.length,7)
     assert.ok(toolReturn)
     assert.equal(s.current.Tokens,840)
     assert.equal(s.current.steps[0].cached,25)

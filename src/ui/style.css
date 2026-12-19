@@ -1,3 +1,29 @@
+.storage-box>.row,.storage-place{justify-content:space-between;flex-wrap:wrap}
+.storage-box .row.actions{margin-top:0}
+.storage-place{display:flex;align-items:center;gap:12px;margin:16px 0 12px;background:#f6f6fe;border:1px solid #e7e6fa;border-radius:11px;padding:14px 16px;overflow-wrap:anywhere}
+.storage-place small{margin:0 0 4px}
+.storage-place strong{font-size:14px;font-weight:600}
+.storage-place>span{font-size:13px;color:var(--brand);font-weight:600}
+.disk-check,.disk-item{display:flex;flex-direction:row;align-items:center;gap:10px;cursor:pointer;font-weight:500}
+.disk-check{margin:20px 0 8px}
+.disk-list{overflow:auto;max-height:45vh;padding-right:6px;margin-top:12px}
+.disk-item{margin:0;border-top:1px solid var(--line);padding:13px 2px}
+.disk-item span{min-width:0;flex:1}
+.disk-item input,.disk-item strong{flex-shrink:0}
+#storage-form .repo-input{display:flex;gap:8px}
+#storage-form .repo-input input{width:100%}
+#storage-form>.disk-check{background:#f6f6fe;padding:13px;border-radius:9px;color:#39316d}
+#disk-form .disk-list{overflow-x:hidden}
+#disk-form .disk-item b{line-height:1.6}
+#disk-form .disk-item small:last-child{font:11px/1.6 Consolas,monospace;color:#81879a}
+.disk-item small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:3px 0 0}
+.disk-item strong{font-size:13px;font-variant-numeric:tabular-nums}
+.disk-item:has(:disabled){color:var(--muted);cursor:default}
+.disk-item:has(:checked){color:var(--brand)}
+dialog:has(#disk-form){width:min(660px,95vw)}
+#disk-form p{line-height:1.6;font-size:13px}
+#disk-form footer{flex-wrap:wrap}
+#storage-form small,#disk-form small{line-height:1.65}
 :root{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;color:#202637;background:#f6f7fb;font-size:14px;--muted:#71798e;--line:#e5e8f0;--brand:#5945df;--green:#159573;--wire:#c1c4e6;--aside:222px}
 *{box-sizing:border-box}
 body,h1,h2,p{margin:0}
@@ -150,6 +176,12 @@ details[open] summary{margin-bottom:8px}
 dialog{border:0;width:min(540px,95vw);border-radius:17px;color:inherit;padding:26px 30px;box-shadow:0 20px 70px #15133329}
 dialog::backdrop{background:#1e233c59;backdrop-filter:blur(2px)}
 dialog h2{font-size:19px}
+dialog:has(#skill-preview){width:min(650px,95vw)}
+#skill-preview p{margin:12px 0 5px;overflow-wrap:anywhere}
+.skill-members{margin-top:14px;max-height:45vh;overflow:auto;border-block:1px solid #e6e9f3}
+.skill-members section{padding:12px 4px;line-height:1.6;overflow-wrap:anywhere}
+.skill-members section+section{border-top:1px solid #eef0f5}
+.skill-members small{display:block;white-space:pre-wrap}
 fieldset{border:0;padding:0;margin:0;min-width:0}
 label{font-size:13px;display:flex;flex-direction:column;gap:8px;margin:18px 0 6px;font-weight:500}
 label.inline{align-items:center;flex-direction:row}

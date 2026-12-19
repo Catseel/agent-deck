@@ -19,7 +19,7 @@ const server=http.createServer(async(req,res)=>{
   }
   const prompt=Buffer.concat(data).toString('utf8')
   const text=prompt.includes('分派给多名')?JSON.stringify({assignments:[{id:'web',task:'检查文件'}]}):
-    prompt.includes('仅完成下列分工')?'协议测试完成':JSON.stringify({pass:true,summary:'环境与事件测试'})
+    prompt.includes('仅完成下列分工')?'协议测试完成':JSON.stringify({pass:true,findings:[],summary:'环境与事件测试'})
   const id='resp_'+(++calls)
   const item={type:'message',id:'msg_'+calls,role:'assistant',phase:'final_answer',
     content:[{type:'output_text',text,annotations:[]}]}

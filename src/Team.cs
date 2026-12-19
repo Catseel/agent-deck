@@ -41,13 +41,17 @@ namespace AgentDeck
     public class Agent
     {
         public string id, name, role, rules, model = "", provider = "codex";
-        public bool enabled = true;
+        public bool enabled = true, testDesigner;
         public int budget;
     }
 
     public class Team
     {
         public int version = 1, parallel = 3, spacing = 2, timeout = 30;
+        public string checkMode = "auto";
+        public bool sharedWorkspace;
+        public bool allowNonBlocking;
+        public int maxRounds = 1, totalBudget;
         public List<Agent> agents = new List<Agent>();
         // Separate from the task roster. Older exported teams get this default on load.
         public Agent initializer = new Agent {
@@ -76,7 +80,9 @@ namespace AgentDeck
         {
             Json.Require(version == 1 && agents != null && agents.Count >= 4 && agents.Count <= 27, "需要 1 至 24 名开发成员和三个固定角色，配置版本须为 1");
             Json.Require(parallel >= 1 && parallel <= 12 && spacing >= 0 && spacing <= 600 && timeout >= 1 && timeout <= 240, "并行数 1–12，启动间隔 0–600 秒，单轮超时 1–240 分钟");
-            var ids = new HashSet<string>();
+            Json.Require(checkMode == "auto" || checkMode == "critical", "未知的整合验收模式");
+            Json.Require(maxRounds >= 1 && maxRounds <= 5 && totalBudget >= 0 && totalBudget <= 100000000, "开发轮数应为 1–5，总预算应为 0–100000000");
+            var ids = new HashSet<string> { "local-check" };
             Json.Require(initializer != null && initializer.role == "initializer" && initializer.enabled && initializer.id == "setup", "项目初始化成员无效");
             foreach (Agent a in agents.Concat(new[] { initializer }))
             {
@@ -96,10 +102,11 @@ namespace AgentDeck
     {
         public string id, role, name, phase, model, provider, status = "queued", detail = "", result = "", path;
         public string assignment = "", started, ended;
-        public int replyVersion;
+        public int replyVersion, round;
+        public string baseTree = "";
         internal ReplyMessage[] replies;
         public long tokens, input, output, cached;
-        public bool metered, attempted, partial;
+        public bool metered, attempted, partial, integrated;
         public int budget;
 
         internal Step ForPolling()
@@ -116,25 +123,55 @@ namespace AgentDeck
         public string actor, text;
     }
 
+    public sealed class Finding
+    {
+        public string id, title, kind, owner, proof, status;
+        public string priority = "";
+        public int firstRound, verifiedRound, failedTests;
+    }
+
     public class Run
     {
         public string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
         public string repo, task, path, branch, revision, reader = "", status = "running", stage = "prepare", outcome = "";
-        public bool allowDevelopment, lowMemory;
+        public bool allowDevelopment, lowMemory, sharedWorkspace;
+        public int round, targetPr, reusedReviewRound;
+        public string targetHead = "", targetBranch = "", targetRepo = "", targetTree = "";
+        public bool targetDraft;
+        public string checkSummary = "", checkStatus = "", checkedTree = "";
+        public List<Finding> findings = new List<Finding>();
+        internal bool trustChecks, preferInherited;
+        internal int lineageDepth;
+        internal string[] mainConflicts = new string[0];
+        public string resolutionBase = "";
+        public string conflictNotice = "";
+        public string parentId = "", adjustment = "", inherited = "", recoveryNotice = "";
+        public List<WorkProduct> products = new List<WorkProduct>();
+        public string priorInstructions = "", originalTask = "", reviewContext = "", rootId = "";
+        public bool autoPublish = true;
+        public bool allowNonBlocking, reviewerAllowsIssues, managerAllowsIssues, publishedWithIssues;
+        public int failedTests;
+        public string commentUrl = "";
+        public string commit = "", pullRequest = "", publication = "", reviewedTree = "";
+        internal string priorReport = "";
+        internal string[] carry = new string[0];
         public string started = DateTime.Now.ToString("o"), ended;
+        public bool worktreeMissing { get { return !String.IsNullOrEmpty(ended) && !String.IsNullOrEmpty(path) && !Directory.Exists(path); } }
         public List<Step> steps = new List<Step>();
         public List<Entry> log = new List<Entry>();
         public long Tokens { get { return steps.Sum(s => s.tokens); } }
         internal Run ForPolling()
         {
             var snapshot = (Run)MemberwiseClone();
+            snapshot.findings = new List<Finding>(findings);
+            snapshot.products = new List<WorkProduct>(products);
             snapshot.steps = steps.Select(s => s.ForPolling()).ToList();
             snapshot.log = log.Take(40).ToList();
             return snapshot;
         }
         public object Brief()
         {
-            return new { id, repo, reader, task = Json.Clip(task, 160), path, started, ended, status, Tokens };
+            return new { id, repo, reader, parentId, rootId, targetPr, round, files = products.Sum(x => x.count), subject = Json.Clip(String.IsNullOrEmpty(originalTask) ? task : originalTask, 100), task = Json.Clip(String.IsNullOrEmpty(adjustment) ? task : adjustment, 160), path, started, ended, status, publishedWithIssues, Tokens };
         }
     }
 }
